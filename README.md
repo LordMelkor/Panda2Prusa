@@ -160,7 +160,7 @@ python -m panda2prusa [options] input.3mf output.3mf
 | `--no-settings` | Geometry, extruders and painting only; no slicer settings. |
 | `--no-base-presets` | With `--bambu-settings` (implied): layer the Bambu settings on PrusaSlicer defaults instead of on your currently selected print and filament presets. |
 | `--keep-tool-colours` | Keep the printer profile's extruder colours instead of the Bambu filament colours. |
-| `--prusa-config-dir DIR` | PrusaSlicer configuration folder, if it is not in the usual place (`%APPDATA%\PrusaSlicer`). The `PRUSA_SLICER_CONFIG_DIR` environment variable does the same. |
+| `--prusa-config-dir DIR` | PrusaSlicer configuration folder, if it is not in the usual place (`%APPDATA%\PrusaSlicer` on Windows, `~/Library/Application Support/PrusaSlicer` on macOS, `$XDG_CONFIG_HOME/PrusaSlicer` or `~/.config/PrusaSlicer` on Linux, `~/.var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer` for the Flatpak). The `PRUSA_SLICER_CONFIG_DIR` environment variable does the same. A folder named either way must contain `PrusaSlicer.ini`, or the conversion stops with an error. When several installations are found, the one used most recently is read. |
 | `--info FILE` | Show a file's plates, filaments and preset names, then exit. |
 | `--list-printers` | List the PrusaSlicer printer presets you can pass to `--printer`, then exit. |
 
