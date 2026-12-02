@@ -85,24 +85,34 @@ def _desktop(action: str) -> int:
         print("Panda2Prusa is now in your app launcher and in \"Open with\" for .3mf files.")
         print("To remove it again: panda2prusa-gui --uninstall")
         return 0
-    for path in desktop_entry.uninstall():
-        print(f"Removed {path}", flush=True)
+    def remove_entry() -> None:
+        for path in desktop_entry.uninstall():
+            print(f"Removed {path}", flush=True)
+
     if action == "--uninstall-desktop":
+        remove_entry()
         return 0
     import shutil
     import subprocess
 
-    command = desktop_entry.package_uninstall_command(sys.prefix, os.path.exists, shutil.which)
-    if command is None:
+    found = desktop_entry.package_uninstall_command(sys.prefix, os.path.exists, shutil.which)
+    if found is None:
+        remove_entry()
         print("Remove the panda2prusa package with the tool you installed it with (for example: "
               "uv tool uninstall panda2prusa, pipx uninstall panda2prusa or pip uninstall panda2prusa).")
         return 0
+    command, pinned = found
     shown = " ".join([os.path.splitext(os.path.basename(command[0]))[0], *command[1:]])
     if sys.platform.startswith("win"):  # a running program cannot delete itself there
         print(f"Now run: {shown}")
         return 0
     print(f"Running: {shown}", flush=True)
-    return subprocess.call(command)
+    status = subprocess.call(command, env={**os.environ, **pinned})
+    if status == 0:
+        remove_entry()  # only now: a failed removal keeps the launcher working
+    else:
+        print("Panda2Prusa is still installed; its launcher entry was kept.", file=sys.stderr)
+    return status
 
 
 def main(argv=None) -> int:
