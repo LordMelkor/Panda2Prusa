@@ -43,6 +43,16 @@ def parse_plates(text: str) -> Optional[List[int]]:
     return plates
 
 
+def filament_summary(names: List[str]) -> str:
+    """["PETG", "PLA", "PETG"] -> "2 × PETG, 1 × PLA"."""
+    if not names:
+        return "none painted or assigned"
+    counts: dict = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    return ", ".join(f"{n} × {name}" for name, n in counts.items())
+
+
 def needs_mapping(used: List[int]) -> bool:
     """Whether to ask how filaments map to extruders: anything but one filament in slot 1."""
     return used not in ([], [1])
@@ -79,8 +89,9 @@ class Outcome:
     notes: List[str] = field(default_factory=list)
 
 
-def summary_lines(result: ConversionResult) -> List[str]:
-    """The log text for a finished conversion."""
+def summary_lines(result: ConversionResult, config_shown: bool = False) -> List[str]:
+    """The log text for a finished conversion. ``config_shown``: the window already
+    showed which PrusaSlicer configuration it uses, so it is not repeated."""
     s = result.stats
     lines = [
         f"Done. {s.objects_written} objects, {s.volumes_written} volumes, "
@@ -94,7 +105,7 @@ def summary_lines(result: ConversionResult) -> List[str]:
         lines.append("  Extruders remapped: " + ", ".join(f"{k}→{v}" for k, v in sorted(s.extruder_map.items())))
     if s.settings_written:
         lines.append(f"  Settings: {result.target_description}")
-        if result.prusa_config:
+        if result.prusa_config and not config_shown:
             lines.append(f"  {result.prusa_config}")
         lines.append(f"  Printer profile: {s.printer_name} ({s.extruders} extruders)")
         lines.append(f"  Print profile:   {s.print_name}")
@@ -118,4 +129,5 @@ def run_conversion(request: ConvertRequest, convert: Callable = convert_file) ->
         result = convert(request.input_path, request.output_path, **request.kwargs())
     except Exception:
         return Outcome(False, ["ERROR:", traceback.format_exc()])
-    return Outcome(True, summary_lines(result), list(result.outputs), list(result.stats.warnings))
+    config_shown = request.prusa_config_dir is not None  # the window pinned it at startup and said so
+    return Outcome(True, summary_lines(result, config_shown), list(result.outputs), list(result.stats.warnings))

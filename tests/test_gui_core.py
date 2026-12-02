@@ -7,6 +7,7 @@ import pytest
 from panda2prusa.convert import PLATES_BEDS, PLATES_SPLIT
 from panda2prusa.gui_core import (
     ConvertRequest,
+    filament_summary,
     needs_mapping,
     output_after_input_change,
     parse_plates,
@@ -93,3 +94,8 @@ def test_open_command(platform, installed, flatpak, prefer_flatpak, expected):
     which = installed.get
     env = {"ProgramFiles": r"C:\P"}
     assert open_command(["m.3mf"], platform, which, flatpak, prefer_flatpak, env) == expected
+
+
+def test_filament_summary():
+    assert filament_summary(["PETG", "PLA", "PETG"]) == "2 × PETG, 1 × PLA"
+    assert filament_summary([]) == "none painted or assigned"

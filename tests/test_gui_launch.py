@@ -46,3 +46,30 @@ def test_gui_without_display_prints_advice(monkeypatch, capsys):
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     assert gui_launch.main([]) == 1
     assert "X11 display" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "output, expected",
+    [
+        ("3.14\n/usr/lib/python3.14/site-packages\n", "/usr/lib/python3.14/site-packages"),
+        ("3.12\n/usr/lib/python3/dist-packages\n", None),  # another Python version: its bindings do not load
+        ("", None),
+    ],
+)
+def test_parse_gi_probe(output, expected):
+    assert gui_launch.parse_gi_probe(output, (3, 14, 0)) == expected
+
+
+@pytest.mark.parametrize(
+    "platform, forced, gtk_error, frontend",
+    [
+        ("linux", "", None, "gtk"),
+        ("linux", "", "PyGObject is not installed", "tk"),
+        ("linux", "tk", None, "tk"),
+        ("freebsd14", "", None, "gtk"),
+        ("win32", "gtk", None, "tk"),
+        ("darwin", "", None, "tk"),
+    ],
+)
+def test_choose_frontend(platform, forced, gtk_error, frontend):
+    assert gui_launch.choose_frontend(platform, forced, gtk_error) == frontend

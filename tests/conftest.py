@@ -34,6 +34,12 @@ def _no_installed_prusaslicer(request, tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _tk_window_from_the_launcher(monkeypatch):
+    """gui_launch.main() opens the Tk window in tests; the GTK window has its own tests."""
+    monkeypatch.setenv("PANDA2PRUSA_GUI", "tk")
+
+
+@pytest.fixture(autouse=True)
 def opened_in_prusaslicer(monkeypatch):
     """Files the code under test asked PrusaSlicer to open, instead of opening them."""
     from panda2prusa import prusaslicer_app
