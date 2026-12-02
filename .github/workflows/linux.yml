@@ -31,3 +31,26 @@ jobs:
           if panda2prusa-gui 2> gui.err; then exit 1; fi
           grep -q "X11 display" gui.err
 
+
+  system-python:
+    # The README's install route: the distribution's Python and Tk, in a tool
+    # environment, with the desktop entry installed and removed again.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb python3-venv python3-tk desktop-file-utils
+          /usr/bin/python3 -m venv venv
+          venv/bin/python -m pip install . pytest
+      - name: Tests (GUI under Xvfb)
+        run: xvfb-run -a venv/bin/python -m pytest -q -rs
+      - name: Desktop entry install and uninstall
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/share
+        run: |
+          venv/bin/panda2prusa-gui --install-desktop
+          desktop-file-validate "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
+          venv/bin/panda2prusa-gui --uninstall-desktop
+          test ! -e "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
