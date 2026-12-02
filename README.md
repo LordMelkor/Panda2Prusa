@@ -6,6 +6,13 @@
 [![Downloads](https://img.shields.io/github/downloads/CupsOhJoe/Panda2Prusa/total?label=downloads)](https://github.com/CupsOhJoe/Panda2Prusa/releases)
 [![Stars](https://img.shields.io/github/stars/CupsOhJoe/Panda2Prusa?style=flat&label=stars)](https://github.com/CupsOhJoe/Panda2Prusa/stargazers)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/cupsohjoe)
+[![Linux](https://github.com/LordMelkor/Panda2Prusa/actions/workflows/linux.yml/badge.svg?branch=linux-port)](https://github.com/LordMelkor/Panda2Prusa/actions/workflows/linux.yml)
+
+> [!NOTE]
+> **This is a Linux port of [CupsOhJoe/Panda2Prusa](https://github.com/CupsOhJoe/Panda2Prusa).**
+> The converter itself is unchanged; the port makes it find your PrusaSlicer and start its
+> GUI on Linux without extra steps. See [The Linux port](#the-linux-port) for what changed
+> and why. The `main` branch mirrors upstream; the port lives on `linux-port`.
 
 Convert **Bambu Studio / OrcaSlicer** `.3mf` project files into **PrusaSlicer**
 `.3mf` project files. The converted file opens in PrusaSlicer on your own printer with
@@ -99,6 +106,29 @@ filament colour as their tool colour so the 3D view matches (`--keep-tool-colour
 
 ## Install
 
+Linux (any distribution; needs [uv](https://docs.astral.sh/uv/)):
+
+```
+uv tool install --managed-python --python 3.14 git+https://github.com/LordMelkor/Panda2Prusa
+panda2prusa-gui                    # the GUI
+panda2prusa --help                 # the command line
+```
+
+`--managed-python` uses a uv-provided Python, which includes Tk, so the GUI works without
+installing anything from your distribution. Any Python from 3.9 up works; 3.14 is what the
+port is tested and recommended on. `pipx install
+git+https://github.com/LordMelkor/Panda2Prusa` works too, with your system Python; the GUI
+then needs your distribution's Tk package (`panda2prusa-gui` tells you which one).
+
+To get *Panda2Prusa* in the application launcher and in a file manager's *Open with* menu
+for `.3mf` files:
+
+```
+mkdir -p ~/.local/share/applications
+curl -fsSL -o ~/.local/share/applications/panda2prusa.desktop \
+  https://raw.githubusercontent.com/LordMelkor/Panda2Prusa/linux-port/packaging/linux/panda2prusa.desktop
+```
+
 Windows: download `Panda2Prusa.exe` from the
 [releases page](https://github.com/CupsOhJoe/Panda2Prusa/releases) and double-click it.
 No Python needed.
@@ -160,7 +190,7 @@ python -m panda2prusa [options] input.3mf output.3mf
 | `--no-settings` | Geometry, extruders and painting only; no slicer settings. |
 | `--no-base-presets` | With `--bambu-settings` (implied): layer the Bambu settings on PrusaSlicer defaults instead of on your currently selected print and filament presets. |
 | `--keep-tool-colours` | Keep the printer profile's extruder colours instead of the Bambu filament colours. |
-| `--prusa-config-dir DIR` | PrusaSlicer configuration folder, if it is not in the usual place (`%APPDATA%\PrusaSlicer` on Windows, `~/Library/Application Support/PrusaSlicer` on macOS, `$XDG_CONFIG_HOME/PrusaSlicer` or `~/.config/PrusaSlicer` on Linux, `~/.var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer` for the Flatpak). The `PRUSA_SLICER_CONFIG_DIR` environment variable does the same. A folder named either way must contain `PrusaSlicer.ini`, or the conversion stops with an error. When several installations are found, the one used most recently is read. |
+| `--prusa-config-dir DIR` | PrusaSlicer configuration folder, if it is not in the usual place (`%APPDATA%\PrusaSlicer` on Windows, `~/Library/Application Support/PrusaSlicer` on macOS, `$XDG_CONFIG_HOME/PrusaSlicer` or `~/.config/PrusaSlicer` on Linux, `~/.var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer` for the Flatpak). The `PRUSA_SLICER_CONFIG_DIR` environment variable does the same. A folder named either way must contain `PrusaSlicer.ini`, or a conversion that reads PrusaSlicer presets stops with an error (`--printer bambu` and `--no-settings` read none). When several installations are found, the one used most recently is read. |
 | `--info FILE` | Show a file's plates, filaments and preset names, then exit. |
 | `--list-printers` | List the PrusaSlicer printer presets you can pass to `--printer`, then exit. |
 
@@ -245,13 +275,53 @@ The result lands in `dist\Panda2Prusa.exe`.
   Advanced → Multitool ramming for the filament on the last tool, or move the tower where
   the strand does no harm.
 
+## The Linux port
+
+Upstream Panda2Prusa is developed and released for Windows. Its conversion code is plain
+Python and `lxml` and runs anywhere, but on a Linux desktop it fell short in a few places.
+The changes are a handful of small commits on `linux-port`, grouped by concern so they can
+go upstream.
+
+| Problem on Linux | What the port does |
+|---|---|
+| PrusaSlicer from **Flathub** keeps its configuration in `~/.var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer`, and a native PrusaSlicer honours `$XDG_CONFIG_HOME`. Neither was searched, so `--printer auto` silently fell back to translating the Bambu printer and `--list-printers` found nothing. | Both locations are searched, next to `~/.config`, `%APPDATA%` and `~/Library/Application Support`. |
+| Searching more places makes it likelier to find more than one installation, such as a stale native install next to the Flatpak. Upstream takes the first one in a fixed order. | The installation whose `PrusaSlicer.ini` was written most recently wins (PrusaSlicer rewrites it whenever you pick presets), and the others are named in a note. |
+| `--prusa-config-dir` or `PRUSA_SLICER_CONFIG_DIR` pointing at the wrong folder quietly converted against another installation's printer, or Bambu's (all platforms). | A folder you name is final: if it has no `PrusaSlicer.ini`, a conversion that needs PrusaSlicer presets stops and says so. |
+| You could not tell which configuration was read. | The CLI, `--list-printers` and the GUI log print it, or everywhere that was searched. The GUI keeps using the one it found at startup. |
+| Distribution Pythons ship without Tk, and the GUI died with `ImportError: libtk8.6.so`. Without a display it died with a `TclError`. | `panda2prusa-gui` names the package to install for your distribution (or the uv-managed Python that includes Tk), or explains that Tk needs an X11/XWayland session. The CLI never needed Tk. |
+| Tk's Linux file dialog matches patterns case-sensitively, so `MODEL.3MF` was hidden. | The filters list both cases. |
+| Double-clicking *Convert* started two conversions writing the same file. | *Convert* is disabled while a conversion runs (all platforms). |
+| No launcher integration. | A desktop entry, and `panda2prusa-gui FILE.3mf` opens with that file loaded. |
+| Tests read the developer's own PrusaSlicer presets, and the end-to-end test only knew Windows and macOS install paths. Python 3.14 was untested. | The suite runs against an empty home directory; the slicing test also drives the Flatpak's `prusa-slicer`. CI runs on Ubuntu with Python 3.9 to 3.14, the GUI under Xvfb. |
+
+How the configuration folder is chosen, first match wins:
+
+| Situation | Result |
+|---|---|
+| `--prusa-config-dir DIR` given | `DIR` if it holds `PrusaSlicer.ini`, else an error (only checked here; no other folder is read) |
+| `PRUSA_SLICER_CONFIG_DIR` set | that folder if it holds `PrusaSlicer.ini`, else an error |
+| one or more installations auto-detected | the most recently used one, with a note naming the others |
+| nothing found | Bambu printer settings are translated, and the message lists every folder searched |
+
+Slicing real Bambu projects end to end with the Flathub PrusaSlicer 2.9.7 also turned up
+three conversion bugs that are not Linux-specific; all three reproduce on unmodified
+upstream and are fixed here:
+
+| Bug | Fix |
+|---|---|
+| With `--bambu-settings`, Bambu filament start/end G-code (Bambu's exhaust fan `M106 P3`, Bambu-only placeholders such as `bed_temperature_initial_layer`) was copied, and PrusaSlicer refused to export G-code. | It is not carried over; the PrusaSlicer filament presets' own G-code applies, and a note says so. |
+| Objects kept their position on Bambu's 256 mm bed, so a plate could hang off a smaller Prusa bed (CORE One, MK4, MINI) and PrusaSlicer reported all objects outside the print volume. | Each plate moves as a whole, just far enough to lie on the bed. A plate larger than the bed is centred, with a note. The wipe tower keeps its own placement, so check it in PrusaSlicer after a move. |
+| Multi-line text settings (such as the `printer_notes` of a Prusa profile used inside Bambu Studio) were written raw into `Slic3r_PE.config`, corrupting it; PrusaSlicer crashed loading the project. | Line breaks are escaped on writing, as PrusaSlicer does. |
+
 ## Running the tests
 
 The suite runs against any Bambu/Orca `.3mf` files you drop into `samples/` (kept out of
 git), or a directory pointed at by the `B2P_SAMPLES` environment variable. Painted,
 multi-plate, and multi-material files give the best coverage; everything skips cleanly
 if no samples are present. When a PrusaSlicer console executable is installed (or
-`PRUSA_SLICER_EXE` points at one) the converted samples are also sliced end to end.
+`PRUSA_SLICER_EXE` points at one, or the Flathub `com.prusa3d.PrusaSlicer` is installed)
+the converted samples are also sliced end to end, against the printer currently selected
+in that PrusaSlicer. Every other test ignores your PrusaSlicer installation.
 
 ```
 pip install pytest
