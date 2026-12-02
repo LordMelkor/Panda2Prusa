@@ -89,13 +89,21 @@ def test_prusaslicer_slices_converted_project(sample, tmp_path, printer, bambu_s
     out = tmp_path / "converted.3mf"
     result = convert_file(sample, str(out), printer=printer, bambu_settings=bambu_settings)
     assert result.stats.settings_written
-    too_big = [w for w in result.stats.warnings if "larger than the printer's" in w]
-    if too_big:
-        pytest.skip("cannot slice on this printer: " + too_big[0])
     project = read_bambu_3mf(sample)
     assert len(result.outputs) == max(1, len(project.plate_ids))
+    # A plate larger than the printer's bed cannot be sliced; slice every other output.
+    too_big = [w for w in result.stats.warnings if "larger than the printer's" in w]
+    big_plates = {m.group(1) for w in too_big for m in [re.match(r"plate (\d+) ", w)] if m}
+    sliceable = [
+        path
+        for path in result.outputs
+        if not (len(result.outputs) == 1 and too_big)
+        and not any(path.endswith(f"_plate{n}.3mf") for n in big_plates)
+    ]
+    if not sliceable:
+        pytest.skip("cannot slice on this printer: " + too_big[0])
     gcode = ""
-    for path in result.outputs:
+    for path in sliceable:
         gcode = _slice(path, tmp_path)
     if bambu_settings:
         assert _footer(gcode, "layer_height") == project.config.scalar("layer_height")
