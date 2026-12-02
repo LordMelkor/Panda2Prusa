@@ -408,3 +408,29 @@ def test_a_failed_write_leaves_an_existing_output_untouched(tmp_path, monkeypatc
         convert_file(src, str(out), printer="bambu")
     assert out.read_bytes() == b"previous result"
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith("out")] == ["out.3mf"]
+
+
+def test_a_failed_replace_keeps_the_output_and_cleans_up(tmp_path, monkeypatch):
+    """The last step fails (on Windows, PrusaSlicer may hold the output open)."""
+    from panda2prusa import writer
+
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
+    out = tmp_path / "out.3mf"
+    out.write_bytes(b"previous result")
+
+    def refuse(_src, _dst):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(writer.os, "replace", refuse)
+    with pytest.raises(PermissionError):
+        convert_file(src, str(out), printer="bambu")
+    assert out.read_bytes() == b"previous result"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.3mf", "p.3mf"]
+
+
+@pytest.mark.parametrize("extruder", [0, 100])
+def test_extruder_numbers_out_of_range_are_refused(tmp_path, extruder):
+    """A typo such as 10000 would otherwise build settings for 10000 extruders."""
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
+    with pytest.raises(ValueError, match="extruder numbers must be 1 to 99"):
+        convert_file(src, str(tmp_path / "out.3mf"), printer="bambu", extruder_map={1: extruder})

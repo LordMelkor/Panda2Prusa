@@ -76,11 +76,27 @@ def test_desktop_entry_round_trips_through_glib(tmp_path):
         (None, {"uv": "/bin/uv"}, None),  # pip, a distribution package, a checkout
     ],
 )
-def test_package_uninstall_command(marker, tools, expected):
+def test_package_uninstall_command(tmp_path, monkeypatch, marker, tools, expected):
     """The command is pinned to the tool directory holding this environment."""
+    monkeypatch.chdir(tmp_path)  # relative paths resolve inside, with no links on the way
     prefix = os.path.join("t", "uv" if marker != "pipx_metadata.json" else "venvs", "panda2prusa")
-    files = {os.path.join(prefix, marker)} if marker else set()
-    assert desktop_entry.package_uninstall_command(prefix, files.__contains__, tools.get) == expected
+    files = {os.path.join(os.path.realpath(prefix), marker)} if marker else set()
+    found = desktop_entry.package_uninstall_command(prefix, files.__contains__, tools.get)
+    if expected is not None:
+        command, env = expected
+        expected = (command, {k: os.path.realpath(v) for k, v in env.items()})
+    assert found == expected
+
+
+def test_uninstall_command_follows_a_link_to_the_environment(tmp_path):
+    real = tmp_path / "pipx" / "venvs" / "panda2prusa"
+    real.mkdir(parents=True)
+    (real / "pipx_metadata.json").write_text("{}", encoding="utf-8")
+    link = tmp_path / "current"
+    link.symlink_to(real)
+    command, env = desktop_entry.package_uninstall_command(str(link), os.path.exists, {"pipx": "/bin/pipx"}.get)
+    assert command == ["/bin/pipx", "uninstall", "panda2prusa"]
+    assert env == {"PIPX_HOME": os.path.realpath(tmp_path / "pipx")}
 
 
 def _installed_tool(tmp_path, monkeypatch, status):

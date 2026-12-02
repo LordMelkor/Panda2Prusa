@@ -1,7 +1,7 @@
 """Open converted files in PrusaSlicer.
 
-``open_command`` decides the command from what is installed (pure);
-``open_in_prusaslicer`` looks that up and starts PrusaSlicer detached (shell).
+``open_command`` decides the command from what is installed (pure); ``find_command``
+looks that up and ``launch`` starts it detached (shell).
 """
 
 from __future__ import annotations
@@ -32,12 +32,8 @@ def open_command(
     configuration the converter read (``prefer_flatpak``) is used. ``flatpak_installed``
     is asked only when the Flatpak is the choice (the check can take a while)."""
     paths, env = list(paths), env or {}
-    if platform == "darwin":
-        apps = ["/Applications/PrusaSlicer.app"]
-        if env.get("HOME"):
-            apps.append(env["HOME"] + "/Applications/PrusaSlicer.app")
-        app = next((a for a in apps if which(a)), None)
-        return ["open", "-a", app, *paths] if app else None
+    if platform == "darwin":  # Launch Services finds the app wherever it is; launch checks
+        return ["open", "-a", "PrusaSlicer", *paths]
     if platform.startswith("win"):
         exe = which("prusa-slicer") or which("prusa-slicer.exe")
         if not exe:
@@ -80,13 +76,12 @@ def find_command(paths: Sequence[str], prefer_flatpak: bool = False) -> Optional
     return open_command(paths, sys.platform, _which, _flatpak_installed, prefer_flatpak, os.environ)
 
 
-def open_in_prusaslicer(paths: Sequence[str], prefer_flatpak: bool = False) -> bool:
-    """Start PrusaSlicer on ``paths``, detached so it outlives the converter. Slow
-    (it may ask Flatpak, and waits for macOS's ``open``): call it off the GUI thread."""
-    command = find_command(paths, prefer_flatpak)
+def launch(command: Optional[List[str]]) -> bool:
+    """Start ``command`` (from ``find_command``) detached, so PrusaSlicer outlives the
+    converter. Waits for macOS's ``open``: call it off the GUI thread."""
     if not command:
         return False
-    if sys.platform == "darwin":  # ``open`` returns at once and reports whether it launched
+    if sys.platform == "darwin":  # ``open`` returns at once and says whether the app was found
         try:
             return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
         except (OSError, subprocess.SubprocessError):

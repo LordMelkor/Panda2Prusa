@@ -63,6 +63,9 @@ def used_filaments(project: BambuProject) -> List[int]:
     return sorted(used)
 
 
+MAX_EXTRUDER = 99  # a sanity bound: settings vectors and the purge matrix grow with it
+
+
 def suggest_extruder_map(used: List[int]) -> dict:
     """Compact sparse filament slots to sequential extruders 1..K."""
     return {old: i for i, old in enumerate(sorted(used), start=1)}
@@ -294,6 +297,8 @@ def convert_file(
         used = used_filaments(project)
         if extruder_map is not None:
             final_map = {s: int(extruder_map.get(s, s)) for s in used}
+            if any(not 1 <= e <= MAX_EXTRUDER for e in final_map.values()):
+                raise ValueError(f"extruder numbers must be 1 to {MAX_EXTRUDER}: {final_map}")
         elif compact_extruders:
             final_map = suggest_extruder_map(used)
         else:

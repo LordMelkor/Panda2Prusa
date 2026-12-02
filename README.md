@@ -141,8 +141,9 @@ To remove Panda2Prusa:
 
 1. Run `panda2prusa-gui --uninstall`.
 
-Note: This command removes the launcher entry and the icon. Then it runs
-`uv tool uninstall panda2prusa` (or `pipx uninstall panda2prusa`). Panda2Prusa keeps no
+Note: This command runs `uv tool uninstall panda2prusa` (or `pipx uninstall panda2prusa`).
+When that succeeds, it removes the launcher entry and the icon; if it fails, they stay so
+you can try again. Panda2Prusa keeps no
 settings of its own and does not change your PrusaSlicer configuration, so nothing
 stays behind. To remove only the launcher entry, run `panda2prusa-gui --uninstall-desktop`.
 The Tk package stays installed; other programs can use it.

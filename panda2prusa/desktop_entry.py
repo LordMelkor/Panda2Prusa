@@ -119,12 +119,13 @@ def package_uninstall_command(prefix: str, exists, which) -> Optional[Tuple[List
     ``prefix`` (``sys.prefix``) if uv or pipx made it; None for any other installation.
     The environment names this tool directory, so the command cannot remove another
     installation that a different UV_TOOL_DIR or PIPX_HOME would point at."""
-    name = os.path.basename(os.path.normpath(prefix))
+    prefix = os.path.realpath(prefix)  # the environment itself, not a link to it
+    name = os.path.basename(prefix)
     if exists(os.path.join(prefix, "uv-receipt.toml")):
         uv = which("uv")
-        return ([uv, "tool", "uninstall", name], {"UV_TOOL_DIR": os.path.dirname(os.path.normpath(prefix))}) if uv else None
+        return ([uv, "tool", "uninstall", name], {"UV_TOOL_DIR": os.path.dirname(prefix)}) if uv else None
     if exists(os.path.join(prefix, "pipx_metadata.json")):
         pipx = which("pipx")
-        home = os.path.dirname(os.path.dirname(os.path.normpath(prefix)))  # $PIPX_HOME/venvs/<name>
+        home = os.path.dirname(os.path.dirname(prefix))  # $PIPX_HOME/venvs/<name>
         return ([pipx, "uninstall", name], {"PIPX_HOME": home}) if pipx else None
     return None

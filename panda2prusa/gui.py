@@ -27,6 +27,7 @@ from tkinter import (
 from tkinter import ttk
 
 from .convert import (
+    MAX_EXTRUDER,
     PRINTER_AUTO,
     PRINTER_BAMBU,
     current_printer,
@@ -187,12 +188,12 @@ class App:
 
         actions = ttk.Frame(body)
         actions.grid(row=next(rows), column=0, columnspan=3, sticky="we", pady=(24, 16))
-        self.open_check = ttk.Checkbutton(actions, text="Open in PrusaSlicer when done", variable=self.open_var)
-        self.open_check.pack(side="left")
+        open_check = ttk.Checkbutton(actions, text="Open in PrusaSlicer when done", variable=self.open_var)
+        open_check.pack(side="left")
         if prusaslicer_app.find_command([], prusaslicer_app.config_is_flatpak(self.prusa_config_dir)):
             self.open_var.set(True)
         else:
-            self.open_check.config(state=DISABLED)
+            open_check.config(state=DISABLED)
         self.convert_button = ttk.Button(actions, text="Convert", command=self.convert, style="Accent.TButton")
         self.convert_button.pack(side="right")
         self.progress = ttk.Progressbar(actions, mode="indeterminate", length=120)
@@ -416,7 +417,7 @@ class App:
             ttk.Label(body, text=f"Bambu filament {filament_label(project, f)}  →  extruder").grid(
                 row=i, column=1, sticky="w", pady=3
             )
-            e = ttk.Spinbox(body, from_=1, to=99, width=4)
+            e = ttk.Spinbox(body, from_=1, to=MAX_EXTRUDER, width=4)
             e.set(str(suggestion[f]))
             e.grid(row=i, column=2, sticky="e", padx=(10, 0), pady=3)
             entries[f] = e
@@ -428,10 +429,11 @@ class App:
         def ok() -> None:
             try:
                 mapping = {f: int(e.get()) for f, e in entries.items()}
-                if any(v < 1 for v in mapping.values()):
+                if any(not 1 <= v <= MAX_EXTRUDER for v in mapping.values()):
                     raise ValueError
             except ValueError:
-                messagebox.showwarning("Bad mapping", "Extruder numbers must be whole numbers from 1 up.", parent=dlg)
+                messagebox.showwarning("Bad mapping", f"Extruder numbers must be whole numbers from 1 to {MAX_EXTRUDER}.",
+                                       parent=dlg)
                 return
             start_with(mapping)
 
@@ -464,11 +466,13 @@ class App:
         open the result in PrusaSlicer, which can be slow; report back on the Tk thread."""
         outcome = run_conversion(request)
         opened = None
-        if open_with is not None and outcome.ok and outcome.outputs and not self.closing:
-            opened = prusaslicer_app.open_in_prusaslicer(outcome.outputs[:1], open_with)
+        if open_with is not None and outcome.ok and outcome.outputs:
+            command = prusaslicer_app.find_command(outcome.outputs[:1], open_with)
+            if not self.closing:  # checked after the (slow) lookup: closed meanwhile, no launch
+                opened = prusaslicer_app.launch(command)
         self.master.after(0, lambda: self._done(outcome, opened))
 
-    def _done(self, outcome, opened=None) -> None:
+    def _done(self, outcome, opened) -> None:
         if self.closing:
             self.running = False
             self.master.destroy()

@@ -44,9 +44,9 @@ def opened_in_prusaslicer(request, monkeypatch):
         return opened
     monkeypatch.setattr(prusaslicer_app, "find_command", lambda paths, prefer_flatpak=False: ["prusa-slicer", *paths])
 
-    def record(paths, prefer_flatpak=False):
-        opened.append(list(paths))
+    def record(command):
+        opened.append(list(command[1:]))
         return True
 
-    monkeypatch.setattr(prusaslicer_app, "open_in_prusaslicer", record)
+    monkeypatch.setattr(prusaslicer_app, "launch", record)
     return opened

@@ -426,7 +426,7 @@ def locate_config_dir(
     present = [c for c in candidates if c.path in ini_mtimes]
     if not present:
         return ConfigDirDiscovery(NOT_FOUND, searched=tuple(c.path for c in candidates), home=home)
-    best = max(enumerate(present), key=lambda ic: (ini_mtimes[ic[1].path], -ic[0]))[1]
+    best = max(present, key=lambda c: ini_mtimes[c.path])  # the first one on a tie
     others = tuple(c.path for c in present if c is not best)
     return ConfigDirDiscovery(FOUND_DETECTED, best.path, best.origin, others=others, home=home)
 

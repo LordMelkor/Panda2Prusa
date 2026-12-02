@@ -232,9 +232,29 @@ def test_convert_while_mapping_raises_the_open_dialog(tk_root, tmp_path):
     assert reopened
 
 
-def test_closing_during_a_conversion_finishes_it_first(tk_root, tmp_path, opened_in_prusaslicer):
+@pytest.mark.parametrize("stage", ["converting", "finding PrusaSlicer"])
+def test_closing_mid_job_finishes_the_write_without_opening(tk_root, tmp_path, monkeypatch, opened_in_prusaslicer, stage):
+    """The window is closed while the worker converts, or while it looks for PrusaSlicer
+    (flatpak info can take seconds): the file is still written, the window goes once the
+    worker is done, and PrusaSlicer is not opened behind the user's back."""
+    import threading
+
+    from panda2prusa import prusaslicer_app
+
     inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0)])
     outp = tmp_path / "out.3mf"
+    release = threading.Event()
+    if stage == "converting":
+        real = gui.run_conversion
+        monkeypatch.setattr(gui, "run_conversion", lambda request: release.wait(30) and real(request))
+    else:
+        real_find = prusaslicer_app.find_command
+        def gated_find(*args):  # the worker's lookup waits; the window's startup check does not
+            if threading.current_thread() is not threading.main_thread():
+                release.wait(30)
+            return real_find(*args)
+
+        monkeypatch.setattr(prusaslicer_app, "find_command", gated_find)
     win = tkinter.Toplevel(tk_root)
     try:
         app = gui.App(win)
@@ -242,12 +262,14 @@ def test_closing_during_a_conversion_finishes_it_first(tk_root, tmp_path, opened
         app._start(inp, str(outp), None, None)
         app._close()
         hidden = win.state() == "withdrawn" and win.winfo_exists()
+        release.set()
         _run_until_idle(tk_root, app)
         tk_root.update()
         gone = not win.winfo_exists()
     finally:
+        release.set()
         if win.winfo_exists():
             win.destroy()
     assert hidden and gone
     assert outp.exists()
-    assert opened_in_prusaslicer == []  # closed: PrusaSlicer is not opened behind the user's back
+    assert opened_in_prusaslicer == []

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import io
 import os
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -995,10 +996,12 @@ def _pick_thumbnail(project: BambuProject) -> Optional[bytes]:
 
 def _replace_file(path: str, data: bytes) -> None:
     """Write ``path`` so that it is never left half written: a conversion that fails or
-    is cut off keeps the previous file."""
-    part = f"{path}.part"
+    is cut off keeps the previous file. The temporary file is this call's own, so two
+    conversions to the same output cannot write into each other's."""
+    fd, part = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".part",
+                                dir=os.path.dirname(os.path.abspath(path)))
     try:
-        with open(part, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.replace(part, path)
     finally:
