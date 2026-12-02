@@ -475,9 +475,10 @@ class PrusaInstall:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            if (st.st_dev, st.st_ino) in seen_files:
-                continue  # the same file reached through a symlinked base directory
-            seen_files.add((st.st_dev, st.st_ino))
+            if st.st_ino:  # 0 where the filesystem reports no file identity
+                if (st.st_dev, st.st_ino) in seen_files:
+                    continue  # the same file reached through a symlinked base directory
+                seen_files.add((st.st_dev, st.st_ino))
             ini_mtimes[d] = st.st_mtime
         return locate_config_dir(explicit, env_dir, candidates, ini_mtimes, home)
 

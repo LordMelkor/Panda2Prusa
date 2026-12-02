@@ -263,7 +263,8 @@ def test_from_file_reads_ini_and_3mf(tmp_path):
 
 
 # -- finding the configuration directory --------------------------------------------
-# Paths are relative to $HOME; "xdg" stands for a $XDG_CONFIG_HOME outside it. Each
+# Paths are relative to $HOME; "xdg" and "appdata" stand for $XDG_CONFIG_HOME and
+# %APPDATA% outside it. Each
 # installation is (path, PrusaSlicer.ini mtime); a None mtime is a directory without one.
 _FLATPAK = ".var/app/com.prusa3d.PrusaSlicer/config/PrusaSlicer"
 _NATIVE = ".config/PrusaSlicer"
@@ -276,6 +277,10 @@ _NATIVE = ".config/PrusaSlicer"
         pytest.param([("xdg/PrusaSlicer", 1)], {"XDG_CONFIG_HOME": "xdg"}, None, "detected", "xdg/PrusaSlicer",
                      id="xdg-config-home"),
         pytest.param([(_NATIVE, 1)], {}, None, "detected", _NATIVE, id="native"),
+        pytest.param([("appdata/PrusaSlicer", 1)], {"APPDATA": "appdata"}, None, "detected", "appdata/PrusaSlicer",
+                     id="windows-appdata"),
+        pytest.param([("Library/Application Support/PrusaSlicer", 1)], {}, None, "detected",
+                     "Library/Application Support/PrusaSlicer", id="macos-application-support"),
         pytest.param([(".config/PrusaSlicer-alpha", 1)], {}, None, "detected", ".config/PrusaSlicer-alpha",
                      id="alpha"),
         pytest.param([(_NATIVE, 1), (_FLATPAK, 2)], {}, None, "detected", _FLATPAK, id="newer-flatpak-wins"),
@@ -302,7 +307,7 @@ def test_locate_config_dir(tmp_path, monkeypatch, installs, env, arg, outcome, c
     monkeypatch.setenv("USERPROFILE", str(home))
 
     def where(rel):
-        return str(tmp_path / rel) if rel.startswith("xdg") else str(home / rel)
+        return str(tmp_path / rel) if rel.startswith(("xdg", "appdata")) else str(home / rel)
 
     for rel, mtime in installs:
         d = os.path.join(where(rel))
@@ -365,3 +370,37 @@ def test_explicit_dir_without_configuration_is_an_error(fake_install, tmp_path, 
     with pytest.raises(ValueError, match="PRUSA_SLICER_CONFIG_DIR"):
         resolve_target("auto", None, {1: 1})
     assert resolve_target("bambu", None, {1: 1}).printer is None  # not needed: no error
+
+
+def test_bambu_printer_needs_no_prusaslicer_configuration(monkeypatch):
+    """``--printer bambu`` must work even when an installed configuration cannot be read."""
+    from panda2prusa.convert import resolve_target
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError("PrusaSlicer.ini")
+
+    monkeypatch.setattr(PrusaInstall, "locate", unreadable)
+    monkeypatch.setattr(PrusaInstall, "__init__", unreadable)
+    assert resolve_target("bambu", None, {1: 1}).printer is None
+
+
+def test_files_without_identity_are_not_taken_for_one(tmp_path, monkeypatch):
+    """Some filesystems report st_ino 0 for every file: two installs stay two."""
+    import panda2prusa.prusa_config as pc
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    for rel, mtime in ((_NATIVE, 1), (_FLATPAK, 2)):
+        os.makedirs(home / rel)
+        ini = home / rel / "PrusaSlicer.ini"
+        ini.write_text("version = 2.9.7\n", encoding="utf-8")
+        os.utime(ini, (1_000_000 * mtime, 1_000_000 * mtime))
+    real_stat = os.stat
+
+    def no_inode(path, *args, **kwargs):
+        st = list(real_stat(path, *args, **kwargs))
+        st[1] = 0
+        return os.stat_result(st)
+
+    monkeypatch.setattr(pc.os, "stat", no_inode)
+    assert PrusaInstall.locate().config_dir == str(home / _FLATPAK)

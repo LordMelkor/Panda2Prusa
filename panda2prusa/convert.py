@@ -158,16 +158,16 @@ def resolve_target(
     process and filament settings into project presets instead.
     """
     spec = (printer or PRINTER_AUTO).strip()
-    found = PrusaInstall.locate(prusa_config_dir)
-    inst = PrusaInstall(found.config_dir) if found.config_dir else None
     target = TargetPresets(mode=MODE_BAMBU, keep_tool_colours=keep_tool_colours)
     want_presets = not bambu_settings and use_base_presets
 
     if spec.lower() in (PRINTER_BAMBU, "none", ""):
         target.description = "Bambu printer settings translated (no PrusaSlicer printer profile)"
         return target
+    found = PrusaInstall.locate(prusa_config_dir)
     if found.missing_explicit:
         raise ValueError(found.describe())
+    inst = PrusaInstall(found.config_dir) if found.config_dir else None
     if inst is not None:
         target.config_location = found.describe()
         note = found.note()
