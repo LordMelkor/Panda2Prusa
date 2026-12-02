@@ -29,7 +29,7 @@ def tk_root():
 
 
 @pytest.mark.parametrize("mode", ["presets", "bambu", "none"])
-def test_gui_converts_in_every_settings_mode(tk_root, tmp_path, mode):
+def test_gui_converts_in_every_settings_mode(tk_root, tmp_path, mode, opened_in_prusaslicer):
     inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0), (2, 1, 2, 50.0, 60.0)])
     outp = str(tmp_path / "out.3mf")
     ini = tmp_path / "xl.ini"
@@ -71,6 +71,7 @@ def test_gui_converts_in_every_settings_mode(tk_root, tmp_path, mode):
     assert os.path.exists(outp)
     assert log.count("Converting") == 1, log
     assert (busy, idle) == ("disabled", "normal")
+    assert opened_in_prusaslicer == [[outp]]  # "Open in PrusaSlicer when done" is on by default
 
 
 def test_gui_opens_with_an_input_file(tk_root, tmp_path):

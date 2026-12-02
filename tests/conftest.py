@@ -6,6 +6,9 @@ environment and the home directory. Without isolation, tests that call
 developer's own presets and pass or fail depending on whose machine they run on.
 
 Tests marked ``real_prusaslicer`` (the end-to-end slicing test) opt out on purpose.
+
+The GUIs can open PrusaSlicer after a conversion; no test may start the real one, so
+the launcher is replaced by a recorder (the ``opened_in_prusaslicer`` fixture).
 """
 
 import pytest
@@ -28,3 +31,19 @@ def _no_installed_prusaslicer(request, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("USERPROFILE", home)  # what expanduser("~") reads on Windows
     for name in _DISCOVERY_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def opened_in_prusaslicer(monkeypatch):
+    """Files the code under test asked PrusaSlicer to open, instead of opening them."""
+    from panda2prusa import prusaslicer_app
+
+    opened = []
+    monkeypatch.setattr(prusaslicer_app, "find_command", lambda paths, prefer_flatpak=False: ["prusa-slicer", *paths])
+
+    def record(paths, prefer_flatpak=False):
+        opened.append(list(paths))
+        return True
+
+    monkeypatch.setattr(prusaslicer_app, "open_in_prusaslicer", record)
+    return opened

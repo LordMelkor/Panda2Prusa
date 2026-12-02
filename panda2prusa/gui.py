@@ -41,6 +41,7 @@ from .convert import (
     suggest_extruder_map,
     used_filaments,
 )
+from . import prusaslicer_app
 from .gui_core import ConvertRequest, needs_mapping, output_after_input_change, parse_plates, run_conversion
 
 _AUTO_LABEL = "Auto: printer currently selected in PrusaSlicer"
@@ -86,6 +87,7 @@ class App:
         self.settings_var = StringVar(value="presets")  # presets | bambu | none
         self.printer_var = StringVar()
         self.printer_file: str | None = None
+        self.open_var = BooleanVar(value=False)
         self.running = False
 
         row = 0
@@ -129,6 +131,13 @@ class App:
         self.printer_box.grid(row=row, column=0, padx=8, sticky="we")
         self.printer_box.bind("<<ComboboxSelected>>", self._printer_selected)
         self._fill_printers()
+        row += 1
+        self.open_check = Checkbutton(master, text="Open in PrusaSlicer when done", variable=self.open_var)
+        self.open_check.grid(row=row, column=0, columnspan=2, sticky="w", padx=8, pady=(6, 0))
+        if prusaslicer_app.find_command([], prusaslicer_app.config_is_flatpak(self.prusa_config_dir)):
+            self.open_var.set(True)
+        else:
+            self.open_check.config(state=DISABLED)
         row += 1
         self.convert_button = Button(master, text="Convert", command=self.convert, height=2)
         self.convert_button.grid(
@@ -348,7 +357,16 @@ class App:
 
     def _run(self, request: ConvertRequest) -> None:
         outcome = run_conversion(request)
-        self.master.after(0, lambda: self._finished("\n".join(outcome.lines)))
+        self.master.after(0, lambda: self._done(outcome))
+
+    def _done(self, outcome) -> None:
+        self._finished("\n".join(outcome.lines))
+        if outcome.ok and outcome.outputs and self.open_var.get():
+            first = outcome.outputs[0]
+            if prusaslicer_app.open_in_prusaslicer([first], prusaslicer_app.config_is_flatpak(self.prusa_config_dir)):
+                self._log(f"Opened {os.path.basename(first)} in PrusaSlicer.")
+            else:
+                self._log("Could not start PrusaSlicer.")
 
     def _finished(self, message: str) -> None:
         self._log(message)
