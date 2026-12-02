@@ -491,9 +491,11 @@ def write_prusa_3mf(
         )
 
     # Each bed's wipe tower (PrusaSlicer 2.9+ keeps one per bed) stays where Bambu had
-    # it relative to that plate's objects, as far as the bed allows.
+    # it relative to that plate's objects, as far as the bed allows. The positions are
+    # written even when the tower is off, ready for switching it on in PrusaSlicer.
     towers = []  # (x, y) for beds 0, 1, ...
-    if translation and translation.wipe_tower_sources and translation.config.get("wipe_tower") == "1":
+    tower_on = translation is not None and translation.config.get("wipe_tower") == "1"
+    if translation and translation.wipe_tower_sources:
         sources = translation.wipe_tower_sources
         for plate in selected_plates or [None]:
             index = project.plate_ids.index(plate) if plate in project.plate_ids else 0
@@ -506,7 +508,7 @@ def write_prusa_3mf(
             # A tower Bambu printed was clear of the objects; it can only reach them by
             # being kept on the bed. One Bambu never printed sits at a default spot.
             unchecked = clamped or not translation.wipe_tower_used_by_bambu
-            if unchecked and box and _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
+            if tower_on and unchecked and box and _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
                 label = f"plate {plate}" if plate is not None else "the model"
                 why = (
                     "was moved to stay on the printer's bed"

@@ -378,3 +378,14 @@ def test_tower_the_user_switched_on_is_checked_against_the_objects(tmp_path, bam
     r = convert_file(src, str(out), prusa_config_dir=config_dir)
     assert _wipe_tower(out) == (140.0, 140.0)
     assert any("wipe tower" in w and "overlap plate 1" in w for w in r.stats.warnings) == warned, r.stats.warnings
+
+
+def test_tower_switched_off_is_still_placed_for_a_later_switch_on(tmp_path):
+    """The wipe tower is often switched on in PrusaSlicer after opening the file: its
+    position must be ready (moved with the plate) even when the preset has it off."""
+    src = _tower_project(tmp_path, [(1, 1, 1, 30.0, 225.0), (2, 1, 2, 100.0, 215.0)], (150.0, 150.0))
+    config_dir = _install(tmp_path, "layer_height = 0.2\nwipe_tower = 0\nwipe_tower_width = 35\n")
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), prusa_config_dir=config_dir)
+    assert _wipe_tower(out) == (pytest.approx(150.0), pytest.approx(125.0))
+    assert not any("wipe tower" in w for w in r.stats.warnings), r.stats.warnings
