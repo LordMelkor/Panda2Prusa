@@ -84,9 +84,12 @@ class App:
         idle --Convert, several filaments--> mapping (modal) --Convert/Keep--> running
                                              mapping --Cancel/close--> idle
         running --worker done, failed, or could not start--> idle
+        running --window closed--> closing (hidden) --worker done--> destroyed
 
-    While running, Convert is disabled and shows progress, and ``convert``/``_start`` do
-    nothing, so a second click cannot start a second writer on the same output file.
+    While mapping, Convert raises the open dialog (``self.mapping``) instead of a second
+    one; while running, Convert is disabled and shows progress, and ``convert``/``_start``
+    do nothing, so a second click cannot start a second writer on the same output file.
+    Closing the window mid-conversion hides it and lets the write finish.
     """
 
     def __init__(self, master: Tk, input_path: str | None = None):
@@ -99,9 +102,12 @@ class App:
         self.beds_var = BooleanVar(value=False)
         self.settings_var = StringVar(value="presets")  # presets | bambu | none
         self.printer_var = StringVar()
-        self.printer_file: str | None = None
         self.open_var = BooleanVar(value=False)
         self.running = False
+        self.closing = False
+        self.mapping: Toplevel | None = None  # the open filament mapping dialog
+        self.loaded_input = ""  # the input whose filaments the window shows
+        master.protocol("WM_DELETE_WINDOW", self._close)
 
         self.palette = gui_style.apply(master)
         body = ttk.Frame(master, padding=(24, 16, 24, 24))
@@ -276,7 +282,6 @@ class App:
                 filetypes=_PROFILE_TYPES,
             )
             if path:
-                self.printer_file = path
                 values = list(self.printer_box["values"])
                 label = f"File: {path}"
                 if label not in values:
@@ -305,8 +310,9 @@ class App:
             self.load_input(path)
 
     def load_input(self, path: str) -> None:
-        self.output_var.set(output_after_input_change(self.output_var.get(), self.input_var.get(), path))
+        self.output_var.set(output_after_input_change(self.output_var.get(), self.loaded_input, path))
         self.input_var.set(path)
+        self.loaded_input = path
         try:
             project = describe(path)
             plates = project.plate_ids or ["(single)"]
@@ -356,8 +362,14 @@ class App:
             self.output_var.set(path)
 
     def convert(self) -> None:
+        if self.mapping is not None:
+            self.mapping.lift()
+            self.mapping.focus_set()
+            return
         if self.running:
             return
+        if self.input_var.get() and self.input_var.get() != self.loaded_input:
+            self.load_input(self.input_var.get())  # a typed path: show its filaments and output
         inp, outp = self.input_var.get(), self.output_var.get()
         if not inp or not outp:
             messagebox.showwarning("Missing paths", "Choose both an input and an output file.")
@@ -381,6 +393,8 @@ class App:
     def _ask_mapping(self, project, used, inp, outp, plates) -> None:
         """This file has N colors — ask how to map them to Prusa extruders."""
         dlg = Toplevel(self.master)
+        self.mapping = dlg
+        dlg.bind("<Destroy>", lambda e: setattr(self, "mapping", None) if e.widget is dlg else None)
         dlg.title("Filament mapping")
         dlg.transient(self.master)
         dlg.grab_set()
@@ -414,8 +428,10 @@ class App:
         def ok() -> None:
             try:
                 mapping = {f: int(e.get()) for f, e in entries.items()}
+                if any(v < 1 for v in mapping.values()):
+                    raise ValueError
             except ValueError:
-                messagebox.showwarning("Bad mapping", "Extruder numbers must be integers.", parent=dlg)
+                messagebox.showwarning("Bad mapping", "Extruder numbers must be whole numbers from 1 up.", parent=dlg)
                 return
             start_with(mapping)
 
@@ -437,24 +453,38 @@ class App:
         )
         self._set_busy(True)
         self._log(f"Converting → {os.path.basename(outp)} …")
+        open_with = prusaslicer_app.config_is_flatpak(self.prusa_config_dir) if self.open_var.get() else None
         try:
-            threading.Thread(target=self._run, args=(request,), daemon=True).start()
+            threading.Thread(target=self._run, args=(request, open_with), daemon=True).start()
         except Exception:
             self._finished("ERROR:\n" + traceback.format_exc())
 
-    def _run(self, request: ConvertRequest) -> None:
+    def _run(self, request: ConvertRequest, open_with) -> None:
+        """Worker thread: convert, then (``open_with`` not None: prefer the Flatpak or not)
+        open the result in PrusaSlicer, which can be slow; report back on the Tk thread."""
         outcome = run_conversion(request)
-        self.master.after(0, lambda: self._done(outcome))
+        opened = None
+        if open_with is not None and outcome.ok and outcome.outputs and not self.closing:
+            opened = prusaslicer_app.open_in_prusaslicer(outcome.outputs[:1], open_with)
+        self.master.after(0, lambda: self._done(outcome, opened))
 
-    def _done(self, outcome) -> None:
+    def _done(self, outcome, opened=None) -> None:
+        if self.closing:
+            self.running = False
+            self.master.destroy()
+            return
         lines = list(outcome.lines)
-        if outcome.ok and outcome.outputs and self.open_var.get():
-            first = outcome.outputs[0]
-            if prusaslicer_app.open_in_prusaslicer([first], prusaslicer_app.config_is_flatpak(self.prusa_config_dir)):
-                lines.append(f"Opened {os.path.basename(first)} in PrusaSlicer.")
-            else:
-                lines.append("Could not start PrusaSlicer.")
+        if opened is not None:
+            name = os.path.basename(outcome.outputs[0])
+            lines.append(f"Opened {name} in PrusaSlicer." if opened else "Could not start PrusaSlicer.")
         self._finished("\n".join(lines))
+
+    def _close(self) -> None:
+        if self.running:  # finish the write, then go; the window disappears now
+            self.closing = True
+            self.master.withdraw()
+        else:
+            self.master.destroy()
 
     def _finished(self, message: str) -> None:
         start = self.log.index("end-1c")

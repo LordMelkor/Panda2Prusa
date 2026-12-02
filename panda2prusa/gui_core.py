@@ -37,7 +37,7 @@ def parse_plates(text: str) -> Optional[List[int]]:
     if not value or value == "all":
         return None
     plates = [int(p) for p in value.replace(",", " ").split()]
-    if any(p < 1 for p in plates):
+    if not plates or any(p < 1 for p in plates):
         raise ValueError("plate numbers start at 1")
     return plates
 

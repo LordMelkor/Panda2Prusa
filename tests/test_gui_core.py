@@ -35,7 +35,7 @@ def test_parse_plates(text, plates):
     assert parse_plates(text) == plates
 
 
-@pytest.mark.parametrize("text", ["one", "0", "1,-2"])
+@pytest.mark.parametrize("text", ["one", "0", "1,-2", ","])
 def test_parse_plates_rejects(text):
     with pytest.raises(ValueError):
         parse_plates(text)

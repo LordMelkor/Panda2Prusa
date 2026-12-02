@@ -9,7 +9,6 @@ through gsettings. Windows and macOS keep their native ttk themes. Parsing is pu
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from typing import Optional, Tuple
 
@@ -36,9 +35,7 @@ def parse_font_name(value: str) -> Optional[Tuple[str, int]]:
 
 
 def _gsetting(key: str) -> str:
-    if not shutil.which("gsettings"):
-        return ""
-    try:
+    try:  # a desktop without gsettings raises OSError: the light palette and Tk's font
         return subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", key],
                               capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):

@@ -20,6 +20,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_prusaslicer: uses the PrusaSlicer installation of the machine running the tests"
     )
+    config.addinivalue_line("markers", "real_launcher: tests prusaslicer_app's own launching (with a fake subprocess)")
 
 
 @pytest.fixture(autouse=True)
@@ -34,11 +35,13 @@ def _no_installed_prusaslicer(request, tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def opened_in_prusaslicer(monkeypatch):
+def opened_in_prusaslicer(request, monkeypatch):
     """Files the code under test asked PrusaSlicer to open, instead of opening them."""
     from panda2prusa import prusaslicer_app
 
     opened = []
+    if request.node.get_closest_marker("real_launcher"):
+        return opened
     monkeypatch.setattr(prusaslicer_app, "find_command", lambda paths, prefer_flatpak=False: ["prusa-slicer", *paths])
 
     def record(paths, prefer_flatpak=False):

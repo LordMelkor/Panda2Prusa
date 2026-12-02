@@ -43,7 +43,6 @@ def test_gui_converts_in_every_settings_mode(tk_root, tmp_path, mode, opened_in_
     try:
         app = gui.App(win)
         app.settings_var.set(mode)
-        app.printer_file = str(ini)
         app.printer_var.set(f"File: {ini}")
         deadline = time.monotonic() + 120
 
@@ -163,8 +162,92 @@ def test_abandoning_a_printer_file_keeps_the_previous_choice(tk_root, monkeypatc
         app.printer_var.set(gui._BROWSE_LABEL)
         app._printer_selected()
         second = app.printer_var.get()
+        app.prusa_installed = True  # the Bambu printer warning is only asked then
+        monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **kw: False)
+        app.printer_var.set(gui._BAMBU_LABEL)
+        app._printer_selected()
+        declined = app._printer_spec()
         auto = app.printer_box["values"][0]
     finally:
         win.destroy()
     assert first == auto
     assert second == "File: /x/my.ini"  # not reset to the first entry
+    assert declined == "/x/my.ini"
+
+
+def _run_until_idle(tk_root, app, seconds=120):
+    deadline = time.monotonic() + seconds
+
+    def poll():
+        if not app.running or time.monotonic() > deadline:
+            tk_root.quit()
+        else:
+            tk_root.after(50, poll)
+
+    tk_root.after(50, poll)
+    tk_root.mainloop()
+
+
+def test_convert_button_converts_a_typed_input(tk_root, tmp_path, opened_in_prusaslicer):
+    """Convert from idle, on a path typed into the field rather than browsed to: the
+    typed file is loaded (its output name too) and converted."""
+    browsed = make_project(tmp_path / "browsed.3mf", [(1, 1, 1, 100.0, 100.0)])
+    typed = make_project(tmp_path / "typed.3mf", [(1, 1, 1, 100.0, 100.0)])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win, browsed)
+        app.settings_var.set("none")
+        app.input_var.set(typed)
+        app.convert()
+        _run_until_idle(tk_root, app)
+        log = app.log.get("1.0", "end")
+    finally:
+        win.destroy()
+    assert "Loaded: typed.3mf" in log and "Done." in log, log
+    assert os.path.exists(tmp_path / "typed_prusa.3mf")
+    assert not os.path.exists(tmp_path / "browsed_prusa.3mf")
+    assert opened_in_prusaslicer == [[str(tmp_path / "typed_prusa.3mf")]]
+
+
+def test_convert_while_mapping_raises_the_open_dialog(tk_root, tmp_path):
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0), (2, 1, 2, 50.0, 60.0)])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win, inp)
+        app.convert()
+        dialog = app.mapping
+        app.convert()  # Ctrl+Enter or a click while the dialog is open
+        dialogs = [w for w in win.winfo_children() if isinstance(w, tkinter.Toplevel)]
+        dialog.destroy()  # Cancel or the window's close button
+        after_cancel = (app.mapping, app.running)
+        app.convert()
+        reopened = app.mapping is not None
+        app.mapping.destroy()
+    finally:
+        win.destroy()
+    assert dialog is not None and dialogs == [dialog]
+    assert after_cancel == (None, False)
+    assert reopened
+
+
+def test_closing_during_a_conversion_finishes_it_first(tk_root, tmp_path, opened_in_prusaslicer):
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0)])
+    outp = tmp_path / "out.3mf"
+    win = tkinter.Toplevel(tk_root)
+    try:
+        app = gui.App(win)
+        app.settings_var.set("none")
+        app._start(inp, str(outp), None, None)
+        app._close()
+        hidden = win.state() == "withdrawn" and win.winfo_exists()
+        _run_until_idle(tk_root, app)
+        tk_root.update()
+        gone = not win.winfo_exists()
+    finally:
+        if win.winfo_exists():
+            win.destroy()
+    assert hidden and gone
+    assert outp.exists()
+    assert opened_in_prusaslicer == []  # closed: PrusaSlicer is not opened behind the user's back
