@@ -34,7 +34,10 @@ _CANDIDATES = [
 ]
 EXE = next((c for c in _CANDIDATES if c and os.path.isfile(c)), None)
 
-pytestmark = pytest.mark.skipif(EXE is None, reason="PrusaSlicer executable not found")
+pytestmark = [
+    pytest.mark.skipif(EXE is None, reason="PrusaSlicer executable not found"),
+    pytest.mark.real_prusaslicer,
+]
 
 
 @pytest.fixture(params=SAMPLES, ids=[os.path.basename(p) for p in SAMPLES])
