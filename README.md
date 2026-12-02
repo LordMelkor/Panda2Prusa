@@ -106,37 +106,57 @@ filament colour as their tool colour so the 3D view matches (`--keep-tool-colour
 
 ## Install
 
-Linux (any distribution; needs [uv](https://docs.astral.sh/uv/)):
+### Linux
 
-```
-uv tool install --python /usr/bin/python3 git+https://github.com/LordMelkor/Panda2Prusa
-panda2prusa-gui --install-desktop
-```
+You need [uv](https://docs.astral.sh/uv/) and your distribution's Tk package.
 
-The second command puts *Panda2Prusa* in your application launcher and in a file
-manager's *Open with* menu for `.3mf` files. Then start it from the launcher, open a
-`.3mf` with it, or run `panda2prusa-gui` or `panda2prusa --help` in a terminal.
+1. Install Tk for the system Python:
+   - Arch and its derivatives: `sudo pacman -S tk`
+   - Debian and Ubuntu: `sudo apt install python3-tk`
+   - Fedora: `sudo dnf install python3-tkinter`
+2. Install Panda2Prusa with the system Python:
+   ```
+   uv tool install --python /usr/bin/python3 git+https://github.com/LordMelkor/Panda2Prusa
+   ```
+3. Add Panda2Prusa to the application launcher:
+   ```
+   panda2prusa-gui --install-desktop
+   ```
+4. Start Panda2Prusa from the application launcher.
 
-The GUI is a Tk window. With the system's Python, as above, it needs your distribution's
-Tk package; `panda2prusa-gui` names it if it is missing. The command line works with any
-Python from 3.9 up. `pipx install git+https://github.com/LordMelkor/Panda2Prusa` works as
-well.
+Note: You can also open a `.3mf` file with Panda2Prusa from your file manager.
+
+Note: Use the system Python. Its Tk draws smooth, anti-aliased text in your desktop
+font, and the window follows your light or dark theme. The Tk inside uv's own Python
+builds can show only one bitmap font.
+
+Note: If your distribution has no Tk package, install with uv's own Python:
+`uv tool install --managed-python git+https://github.com/LordMelkor/Panda2Prusa`.
+The window then works, but with plain bitmap fonts.
+
+The command line, `panda2prusa`, works with any Python from 3.9 up and does not need Tk.
+`pipx install git+https://github.com/LordMelkor/Panda2Prusa` also works.
 
 To remove Panda2Prusa:
 
 1. Run `panda2prusa-gui --uninstall`.
 
-This removes the launcher entry and the icon, then runs `uv tool uninstall panda2prusa`
-(or `pipx uninstall panda2prusa`). Nothing else is left behind: Panda2Prusa keeps no
-settings of its own and does not change your PrusaSlicer configuration. To remove only
-the launcher entry, run `panda2prusa-gui --uninstall-desktop`.
+Note: This command removes the launcher entry and the icon. Then it runs
+`uv tool uninstall panda2prusa` (or `pipx uninstall panda2prusa`). Panda2Prusa keeps no
+settings of its own and does not change your PrusaSlicer configuration, so nothing
+stays behind. To remove only the launcher entry, run `panda2prusa-gui --uninstall-desktop`.
+The Tk package stays installed; other programs can use it.
 
-Windows: download `Panda2Prusa.exe` from the
+### Windows
+
+Download `Panda2Prusa.exe` from the
 [releases page](https://github.com/CupsOhJoe/Panda2Prusa/releases) and double-click it.
 No Python needed.
 
-From source (Python 3.9+; on Windows and macOS the GUI uses `tkinter`, which ships
-with the standard Python installer):
+### From source
+
+Python 3.9 or newer. On Windows and macOS, `tkinter` comes with the standard Python
+installer; on Linux, install Tk as shown above.
 
 ```
 pip install -r requirements.txt
@@ -149,34 +169,40 @@ PrusaSlicer presets to pick the printer and fill in settings Bambu Studio does n
 
 ## Using the GUI
 
-1. **Input Bambu / Orca .3mf** — *Browse…* to the file, or open it with Panda2Prusa from
-   your file manager. The log shows which slicer wrote it, its plates, the filaments it
-   uses (with colours) and the Bambu printer and process names.
-2. **Output Prusa .3mf** — filled in as `<name>_prusa.3mf`, and kept in step when you load
-   another input, unless you chose an output yourself. When several plates are converted,
-   one file per plate is written: `<name>_plate1.3mf`, `<name>_plate2.3mf`, …
-3. **Plates** — `all`, or plate numbers such as `1` or `1,2`.
-4. **All plates in one file on separate beds** — instead of one file per plate, put every
-   plate on its own bed of one PrusaSlicer 2.9 project. See the limitations below.
-5. **Settings** — *Keep my PrusaSlicer print and filament presets* (default: only the
+![The Panda2Prusa window](docs/gui.png)
+
+On Linux the window follows the desktop's light or dark scheme and UI font; on Windows
+and macOS it uses the native look.
+
+1. **Bambu / Orca .3mf** — *Browse…* (Ctrl+O) to the file, or open it with Panda2Prusa
+   from your file manager. *Filaments* then shows the colours and types the file uses,
+   and the log shows which slicer wrote it, its plates and the Bambu printer and
+   process names.
+2. **Save as** — filled in as `<name>_prusa.3mf`, and kept in step when you load another
+   input, unless you chose an output yourself. When several plates are converted, one
+   file per plate is written: `<name>_plate1.3mf`, `<name>_plate2.3mf`, …
+3. **Printer profile** — *Auto* (the printer currently selected in PrusaSlicer,
+   recommended), any installed printer preset, *Bambu Lab printer as-is* (only for a PC
+   without PrusaSlicer), or *Browse…* for an exported `.ini` or a PrusaSlicer `.3mf` to
+   take the printer from.
+4. **Settings** — *Keep my PrusaSlicer print and filament presets* (default: only the
    colours, extruders, painting, text, per-part settings and colour changes come over),
    *Use the Bambu process and filament settings* (they become project presets), or
    *Geometry only*.
-6. **Target PrusaSlicer printer profile** — *Auto* (the printer currently selected in
-   PrusaSlicer, recommended), any installed printer preset, *Bambu Lab printer as-is*
-   (only for a PC without PrusaSlicer), or *Browse…* for an exported `.ini` or a
-   PrusaSlicer `.3mf` to take the printer from.
-7. **Open in PrusaSlicer when done** — starts PrusaSlicer on the result (the native one
+5. **Plates** — `all`, or plate numbers such as `1` or `1,2`. *All plates in one file*
+   puts every plate on its own bed of one PrusaSlicer 2.9 project instead of one file
+   per plate. See the limitations below.
+6. **Open in PrusaSlicer when done** — starts PrusaSlicer on the result (the native one
    or the Flatpak, whichever the converter read its presets from).
-8. **Convert.** If the file uses more than one filament, a **Filament mapping** dialog
-   lists each Bambu filament with its colour swatch and a box for the Prusa extruder it
-   should print on. The boxes are prefilled so the used filaments become extruders
+7. **Convert** (Ctrl+Enter). If the file uses more than one filament, a **Filament
+   mapping** dialog lists each Bambu filament with its colour and the Prusa extruder it
+   should print on. The extruders are prefilled so the used filaments become extruders
    1, 2, 3, …; change them to match the filaments loaded in your printer. *Keep original
    numbers* keeps the Bambu slot numbers as they are.
-9. The log reports what was written: the output files, the extruder mapping, the
+8. The log reports what was written: the output files, the extruder mapping, the
    printer, print and filament presets used, how many colour changes, layer ranges and
-   editable text parts were carried over, and notes about anything that had no
-   PrusaSlicer equivalent.
+   editable text parts were carried over, and notes (highlighted) about anything that
+   had no PrusaSlicer equivalent.
 
 Nothing you choose in the window is saved, and none of it locks anything in: the
 converted file is an ordinary PrusaSlicer project, so change printer, presets and any
@@ -308,6 +334,7 @@ go upstream.
 | Searching more places makes it likelier to find more than one installation, such as a stale native install next to the Flatpak. Upstream takes the first one in a fixed order. | The installation whose `PrusaSlicer.ini` was written most recently wins (PrusaSlicer rewrites it whenever you pick presets), and the others are named in a note. |
 | `--prusa-config-dir` or `PRUSA_SLICER_CONFIG_DIR` pointing at the wrong folder quietly converted against another installation's printer, or Bambu's (all platforms). | A folder you name is final: if it has no `PrusaSlicer.ini`, a conversion that needs PrusaSlicer presets stops and says so. |
 | You could not tell which configuration was read. | The CLI, `--list-printers` and the GUI log print it, or everywhere that was searched. The GUI keeps using the one it found at startup. |
+| The Tk window ignored the desktop: classic Tk widgets in a fixed grey, no dark mode, and a layout that did not grow with the window. uv's own Python builds carry a Tk without anti-aliased fonts, so text was drawn in a bitmap font. | On X11 the window uses ttk's *clam* theme with a light or dark palette (WCAG AA contrast) and the desktop's UI font, both read from gsettings, and grows and wraps with the window; Windows and macOS keep their native themes. The README installs with the system Python and the distribution's Tk, which draws anti-aliased text. |
 | Distribution Pythons ship without Tk, and the GUI died with `ImportError: libtk8.6.so`. Without a display it died with a `TclError`. | `panda2prusa-gui` names the package to install for your distribution, or explains that Tk needs an X11/XWayland session. The CLI never needed Tk. |
 | Tk's Linux file dialog matches patterns case-sensitively, so `MODEL.3MF` was hidden. | The filters list both cases. |
 | Double-clicking *Convert* started two conversions writing the same file. | *Convert* is disabled while a conversion runs (all platforms). |
