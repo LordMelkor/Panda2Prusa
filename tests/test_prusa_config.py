@@ -390,6 +390,7 @@ def test_files_without_identity_are_not_taken_for_one(tmp_path, monkeypatch):
 
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     for rel, mtime in ((_NATIVE, 1), (_FLATPAK, 2)):
         os.makedirs(home / rel)
         ini = home / rel / "PrusaSlicer.ini"
