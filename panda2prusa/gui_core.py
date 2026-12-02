@@ -1,7 +1,6 @@
-"""What the GUIs share, with no toolkit and no display: turning the form into a
-conversion, running it, and describing the result.
-
-The Tk window (``gui``) and the GTK window (``gui_gtk``) are thin shells over this.
+"""The GUI's logic, with no toolkit and no display: turning the form into a
+conversion, running it, and describing the result. ``gui`` is a thin Tk shell over
+this, so the logic is tested without a display.
 """
 
 from __future__ import annotations

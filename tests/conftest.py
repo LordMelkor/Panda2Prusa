@@ -7,7 +7,7 @@ developer's own presets and pass or fail depending on whose machine they run on.
 
 Tests marked ``real_prusaslicer`` (the end-to-end slicing test) opt out on purpose.
 
-The GUIs can open PrusaSlicer after a conversion; no test may start the real one, so
+The GUI can open PrusaSlicer after a conversion; no test may start the real one, so
 the launcher is replaced by a recorder (the ``opened_in_prusaslicer`` fixture).
 """
 
@@ -31,12 +31,6 @@ def _no_installed_prusaslicer(request, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("USERPROFILE", home)  # what expanduser("~") reads on Windows
     for name in _DISCOVERY_ENV:
         monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _tk_window_from_the_launcher(monkeypatch):
-    """gui_launch.main() opens the Tk window in tests; the GTK window has its own tests."""
-    monkeypatch.setenv("PANDA2PRUSA_GUI", "tk")
 
 
 @pytest.fixture(autouse=True)
