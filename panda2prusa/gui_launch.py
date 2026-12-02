@@ -104,7 +104,7 @@ def _system_gi_dir() -> Optional[str]:
     import subprocess
 
     for python in ("/usr/bin/python3", "/usr/local/bin/python3"):
-        if os.path.realpath(python) == os.path.realpath(sys.executable) or not os.path.exists(python):
+        if not os.path.exists(python):  # may be this venv's own base: it still sees its site-packages
             continue
         try:
             out = subprocess.run([python, "-c", _GI_PROBE], capture_output=True, text=True, timeout=15).stdout
@@ -127,7 +127,10 @@ def load_gtk() -> Optional[str]:
         except ImportError:
             added = _system_gi_dir()
             if not added:
-                return "PyGObject (python-gobject / python3-gi) for this Python version is not installed"
+                return (
+                    "this Python (%d.%d) cannot use GTK: install PyGObject (python-gobject or python3-gi), "
+                    "or install Panda2Prusa with the system's Python" % sys.version_info[:2]
+                )
             sys.path.append(added)
             import gi  # noqa: F401
         gi.require_version("Gtk", "4.0")
@@ -145,14 +148,46 @@ def load_gtk() -> Optional[str]:
         return str(exc) or exc.__class__.__name__
 
 
+def _desktop(action: str) -> int:
+    from . import desktop_entry
+
+    if action == "--install-desktop":
+        for path in desktop_entry.install():
+            print(f"Wrote {path}")
+        print("Panda2Prusa is now in your app launcher and in \"Open with\" for .3mf files.")
+        print("To remove it again: panda2prusa-gui --uninstall")
+        return 0
+    for path in desktop_entry.uninstall():
+        print(f"Removed {path}", flush=True)
+    if action == "--uninstall-desktop":
+        return 0
+    import shutil
+    import subprocess
+
+    command = desktop_entry.package_uninstall_command(sys.prefix, os.path.exists, shutil.which)
+    if command is None:
+        print("Remove the panda2prusa package with the tool you installed it with (for example: "
+              "uv tool uninstall panda2prusa, pipx uninstall panda2prusa or pip uninstall panda2prusa).")
+        return 0
+    shown = " ".join([os.path.splitext(os.path.basename(command[0]))[0], *command[1:]])
+    if sys.platform.startswith("win"):  # a running program cannot delete itself there
+        print(f"Now run: {shown}")
+        return 0
+    print(f"Running: {shown}", flush=True)
+    return subprocess.call(command)
+
+
 def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args[:1] in (["--install-desktop"], ["--uninstall-desktop"], ["--uninstall"]):
+        return _desktop(args[0])
     forced = os.environ.get(GUI_ENV, "").strip().lower()
     if not sys.platform.startswith(("win", "darwin")) and forced != "tk":
         gtk_error = load_gtk()
         if choose_frontend(sys.platform, forced, gtk_error) == "gtk":
             from . import gui_gtk
 
-            return gui_gtk.main(sys.argv[1:] if argv is None else argv)
+            return gui_gtk.main(args)
         if forced == "gtk":
             print(f"The GTK window cannot start: {gtk_error}", file=sys.stderr)
             return 1
@@ -166,7 +201,7 @@ def main(argv=None) -> int:
     import tkinter
 
     try:
-        return gui.main(sys.argv[1:] if argv is None else argv) or 0
+        return gui.main(args) or 0
     except tkinter.TclError as exc:
         if "display" not in str(exc).lower():
             raise

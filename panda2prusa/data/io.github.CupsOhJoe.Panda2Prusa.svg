@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3f4b"/>
+      <stop offset="1" stop-color="#23262e"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- source: a pale wireframe cube -->
+  <g fill="none" stroke="#c9ced8" stroke-width="3.5" stroke-linejoin="round" opacity="0.85">
+    <path d="M24 46 L40 37 L56 46 L56 64 L40 73 L24 64 Z"/>
+    <path d="M24 46 L40 55 L56 46 M40 55 L40 73"/>
+  </g>
+  <!-- arrow -->
+  <path d="M36 86 Q64 104 90 86" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <path d="M80 82 L91 85 L87 96" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- result: a solid orange cube -->
+  <path d="M72 38 L90 28 L108 38 L90 48 Z" fill="#ff9a5c"/>
+  <path d="M72 38 L90 48 L90 70 L72 60 Z" fill="#f2702e"/>
+  <path d="M108 38 L90 48 L90 70 L108 60 Z" fill="#c9521a"/>
+</svg>

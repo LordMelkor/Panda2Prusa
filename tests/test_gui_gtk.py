@@ -17,9 +17,9 @@ from test_plates import make_project
 def _gtk_or_skip():
     error = gui_launch.load_gtk()
     if error is None:
-        from gi.repository import Gtk
+        from gi.repository import Gdk, Gtk  # noqa: F401  (importing Gtk opens the display)
 
-        if Gtk.init_check():
+        if Gdk.Display.get_default() is not None:
             return
         error = "no display"
     if os.environ.get("P2P_REQUIRE_GTK") == "1":

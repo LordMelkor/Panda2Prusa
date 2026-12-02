@@ -31,3 +31,6 @@ panda2prusa-gui = "panda2prusa.gui_launch:main"
 
 [tool.setuptools]
 packages = ["panda2prusa"]
+
+[tool.setuptools.package-data]
+panda2prusa = ["data/*.svg"]
