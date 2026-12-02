@@ -90,9 +90,10 @@ class Translation:
     extruders: int
     slot_of_extruder: Dict[int, int]  # prusa extruder -> bambu filament slot
     wipe_tower_pos: Optional[tuple] = None  # (x, y, rotation) if a wipe tower is used
-    # Bambu's position for the tower and its (width, estimated depth), so the writer
-    # can move the tower with its plate and keep it on the bed (place_wipe_tower).
-    wipe_tower_source: Optional[tuple] = None
+    # Bambu's tower position on each plate (by plate index) and the tower's (width,
+    # estimated depth), so the writer can place a tower on every bed it fills, moved
+    # with that bed's objects and kept on the bed (place_wipe_tower).
+    wipe_tower_sources: List[tuple] = field(default_factory=list)
     wipe_tower_size: Optional[tuple] = None
 
 
@@ -367,7 +368,7 @@ def translate_project(
         _apply_filament_rules(bambu, cfg, n_ext, slot_of_extruder, target, warnings)
 
     # --- project keys -------------------------------------------------------------
-    wipe_pos, wipe_source, wipe_size = _apply_project_keys(
+    wipe_pos, wipe_sources, wipe_size = _apply_project_keys(
         bambu, cfg, n_ext, slot_of_extruder, plate_index, target, warnings
     )
 
@@ -381,7 +382,7 @@ def translate_project(
     cfg.resize_vectors(n_ext, per_ext_keys)
     cfg.resize_vectors(2, S.MACHINE_LIMITS_KEYS)
     validate(cfg, defaults, warnings)
-    return Translation(cfg, warnings, n_ext, slot_of_extruder, wipe_pos, wipe_source, wipe_size)
+    return Translation(cfg, warnings, n_ext, slot_of_extruder, wipe_pos, wipe_sources, wipe_size)
 
 
 # -- print ----------------------------------------------------------------------------------
@@ -761,8 +762,9 @@ def _apply_project_keys(
     target: TargetPresets,
     warnings: list,
 ) -> tuple:
-    """Set the project-wide keys. Returns the wipe tower's (x, y, rotation), Bambu
-    (x, y) and (width, estimated depth), or three Nones if Bambu has no position."""
+    """Set the project-wide keys. Returns the wipe tower's (x, y, rotation), Bambu's
+    (x, y) on each plate and the tower's (width, estimated depth); (None, [], None)
+    if Bambu has no position."""
     cfg.set("colorprint_heights", "")
 
     # Purging. Bambu's flush_volumes_matrix (hundreds of mm³ per change) is what the
@@ -807,14 +809,17 @@ def _apply_project_keys(
             rot = _num(bambu.scalar("wipe_tower_rotation_angle")) or 0.0
             width = _num(cfg.get("wipe_tower_width")) or 60.0
             size = (width, max(width, _estimated_tower_depth(cfg, n_ext, width)))
-            source = (x, y)
-            x, y, _ = place_wipe_tower(source, size, _bed_bounds(cfg))
+            sources = []
+            for a, b in zip(xs, ys):
+                a, b = _num(a), _num(b)
+                sources.append((a, b) if a is not None and b is not None else (x, y))
+            x, y, _ = place_wipe_tower((x, y), size, _bed_bounds(cfg))
             pos = (x, y, rot)
             cfg.set("wipe_tower_x", f"{x:g}")
             cfg.set("wipe_tower_y", f"{y:g}")
             cfg.set("wipe_tower_rotation_angle", f"{rot:g}")
-            return pos, source, size
-    return pos, None, None
+            return pos, sources, size
+    return pos, [], None
 
 
 # -- per-object / per-volume / per-range settings -------------------------------------------

@@ -285,3 +285,59 @@ def test_wipe_tower_pushed_onto_the_objects_is_reported(tmp_path):
     x, y = _wipe_tower(out)
     assert y < 180  # kept on the bed, now over the object at y 170-180
     assert any("wipe tower" in w and "overlap" in w for w in r.stats.warnings), r.stats.warnings
+
+
+def test_each_bed_gets_its_own_wipe_tower(tmp_path):
+    # plate 1 is empty; plates 2 and 3 become beds 1 and 2, each with Bambu's tower for that plate
+    src = make_project(
+        tmp_path / "p.3mf",
+        [(1, 2, 1, 30.0, 225.0), (2, 2, 2, 100.0, 30.0), (3, 3, 1, 30.0, 30.0), (4, 3, 2, 60.0, 30.0)],
+        enable_prime_tower="1",
+        prime_tower_width="35",
+        wipe_tower_x=["10", "150", "120"],
+        wipe_tower_y=["10", "150", "100"],
+    )
+    out = tmp_path / "out.3mf"
+    convert_file(src, str(out), printer=_printer_ini(tmp_path, 250, 210), plate_layout=PLATES_BEDS)
+    with zipfile.ZipFile(out) as z:
+        info = z.read("Metadata/Prusa_Slicer_wipe_tower_information.xml").decode()
+    towers = [
+        (int(m.group(1)), float(m.group(2)), float(m.group(3)))
+        for m in re.finditer(r'bed_idx="(\d+)" position_x="([^"]+)" position_y="([^"]+)"', info)
+    ]
+    # bed 0 (plate 2) moved 25 mm forward with its objects; bed 1 (plate 3) did not move
+    assert towers == [(0, 150.0, 125.0), (1, 120.0, 100.0)]
+    assert _wipe_tower(out) == (150.0, 125.0)
+
+
+def test_modifiers_do_not_move_a_plate(tmp_path):
+    """Only printed parts must lie on the bed: a modifier reaching past the bed edge
+    does not move the plate (it would push the part itself off the bed)."""
+    from lxml import etree
+
+    from panda2prusa.writer import _MergedObject, _Volume, _xy_bounds
+
+    core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+    obj = etree.fromstring(f'<object xmlns="{core}">{_cube()}</object>')  # the part: 10 mm
+    vertices, triangles = obj[0]
+    modifier = etree.fromstring(f'<object xmlns="{core}">{_cube(250.0)}</object>')[0]
+    vertices.extend(modifier[0])
+    for t in modifier[1]:
+        for k in ("v1", "v2", "v3"):
+            t.set(k, str(int(t.get(k)) + 8))
+        triangles.append(t)
+    mo = _MergedObject(obj, [_Volume(0, 11, "1"), _Volume(12, 23, "1", volume_type="ParameterModifier")])
+    assert _xy_bounds(mo, "1 0 0 0 1 0 0 0 1 10 10 0") == (10.0, 10.0, 20.0, 20.0)
+
+
+def test_round_bed_is_reported(tmp_path):
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
+    ini = tmp_path / "round.ini"
+    points = ",".join(f"{x:g}x{y:g}" for x, y in ((50, 0), (100, 50), (50, 100), (0, 50)))
+    ini.write_text(
+        f"printer_settings_id = Round\nbed_shape = {points}\nmax_print_height = 200\n"
+        "nozzle_diameter = 0.4\nretract_length = 0.8\ngcode_flavor = marlin2\n",
+        encoding="utf-8",
+    )
+    r = convert_file(src, str(tmp_path / "out.3mf"), printer=str(ini))
+    assert any("not rectangular" in w for w in r.stats.warnings), r.stats.warnings

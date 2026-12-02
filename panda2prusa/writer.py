@@ -466,7 +466,7 @@ def write_prusa_3mf(
         origin = project.plate_origins.get(plate, (0.0, 0.0))
         placed.append((bi, key, plate, (-origin[0], -origin[1])))
         if bed and bi.printable:
-            box = _xy_bounds(merged[key].element, _shifted_transform(bi.transform, (-origin[0], -origin[1])))
+            box = _xy_bounds(merged[key], _shifted_transform(bi.transform, (-origin[0], -origin[1])))
             if box:
                 plate_boxes[plate] = _union(plate_boxes.get(plate), box)
     plate_fit = {}
@@ -484,24 +484,35 @@ def write_prusa_3mf(
         elif dx or dy:
             warnings.append(f"{label} moved by {dx:+.1f}, {dy:+.1f} mm to lie on the printer's {bed_size} bed")
 
-    # The wipe tower (PrusaSlicer has one, on bed 1) stays where it was relative to the
-    # first plate's objects, as far as the bed allows.
-    if translation and translation.wipe_tower_source and translation.config.get("wipe_tower") == "1":
-        first = selected_plates[0] if selected_plates else None
-        fx, fy = plate_fit.get(first, (0.0, 0.0))
-        x, y, clamped = place_wipe_tower(translation.wipe_tower_source, translation.wipe_tower_size, bed, (fx, fy))
-        translation.wipe_tower_pos = (x, y, translation.wipe_tower_pos[2])
-        translation.config.set("wipe_tower_x", f"{x:g}")
-        translation.config.set("wipe_tower_y", f"{y:g}")
-        box = plate_boxes.get(first)
-        if clamped and box:
+    if plate_boxes and not _bed_is_rectangle(translation.config):
+        warnings.append(
+            "the printer's bed is not rectangular: plates were fitted to the rectangle around it; "
+            "check that the objects lie on the bed in PrusaSlicer"
+        )
+
+    # Each bed's wipe tower (PrusaSlicer 2.9+ keeps one per bed) stays where Bambu had
+    # it relative to that plate's objects, as far as the bed allows.
+    towers = []  # (x, y) for beds 0, 1, ...
+    if translation and translation.wipe_tower_sources and translation.config.get("wipe_tower") == "1":
+        sources = translation.wipe_tower_sources
+        for plate in selected_plates or [None]:
+            index = project.plate_ids.index(plate) if plate in project.plate_ids else 0
+            fx, fy = plate_fit.get(plate, (0.0, 0.0))
+            x, y, clamped = place_wipe_tower(sources[min(index, len(sources) - 1)], translation.wipe_tower_size,
+                                             bed, (fx, fy))
+            towers.append((x, y))
+            box = plate_boxes.get(plate)
             w, d = translation.wipe_tower_size
-            if _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
-                label = f"plate {first}" if first is not None else "the model"
+            if clamped and box and _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
+                label = f"plate {plate}" if plate is not None else "the model"
                 warnings.append(
                     f"the wipe tower was moved to stay on the printer's bed and may now overlap "
                     f"{label}: check its position in PrusaSlicer"
                 )
+        x, y = towers[0]
+        translation.wipe_tower_pos = (x, y, translation.wipe_tower_pos[2])
+        translation.config.set("wipe_tower_x", f"{x:g}")
+        translation.config.set("wipe_tower_y", f"{y:g}")
 
     build = ET.SubElement(model, ns.q(ns.CORE, "build"))
     items_written = 0
@@ -544,12 +555,16 @@ def write_prusa_3mf(
             z.writestr(MODEL_CONFIG_FILE, model_config)
         if translation is not None:
             z.writestr(PRINT_CONFIG_FILE, translation.config.to_slic3r_pe_text())
-            if translation.wipe_tower_pos and translation.config.get("wipe_tower") == "1":
-                x, y, rot = translation.wipe_tower_pos
+            if towers:
+                rot = translation.wipe_tower_pos[2]
                 z.writestr(
                     WIPE_TOWER_FILE,
                     '<?xml version="1.0" encoding="utf-8"?>\n'
-                    f'<wipe_tower_information bed_idx="0" position_x="{x:g}" position_y="{y:g}" rotation_deg="{rot:g}"/>\n',
+                    + "".join(
+                        f'<wipe_tower_information bed_idx="{i}" position_x="{x:g}" position_y="{y:g}" '
+                        f'rotation_deg="{rot:g}"/>\n'
+                        for i, (x, y) in enumerate(towers)
+                    ),
                 )
         if custom_gcode_xml:
             z.writestr(CUSTOM_GCODE_FILE, custom_gcode_xml)
@@ -623,15 +638,34 @@ def _union(a: Optional[tuple], b: tuple) -> tuple:
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
-def _xy_bounds(obj, transform: str) -> Optional[tuple]:
-    """XY bounding box of an output object's mesh under a build item transform."""
+def _xy_bounds(mo: _MergedObject, transform: str) -> Optional[tuple]:
+    """XY bounding box of an output object's printed parts (not its modifiers,
+    negative volumes or support blockers/enforcers) under a build item transform."""
     m = Transform.parse(transform).m
+    vertices = list(mo.element.iter(ns.q(ns.CORE, "vertex")))
+    if mo.volumes:
+        triangles = list(mo.element.iter(ns.q(ns.CORE, "triangle")))
+        used = set()
+        for vol in mo.volumes:
+            if vol.volume_type == "ModelPart":
+                for t in triangles[vol.firstid : vol.lastid + 1]:
+                    used.update(int(t.get(k)) for k in ("v1", "v2", "v3"))
+        vertices = [vertices[i] for i in sorted(used)]
     xs, ys = [], []
-    for v in obj.iter(ns.q(ns.CORE, "vertex")):
+    for v in vertices:
         x, y, z = float(v.get("x")), float(v.get("y")), float(v.get("z"))
         xs.append(m[0] * x + m[3] * y + m[6] * z + m[9])
         ys.append(m[1] * x + m[4] * y + m[7] * z + m[10])
     return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+
+def _bed_is_rectangle(cfg) -> bool:
+    bounds = _bed_bounds(cfg)
+    if not bounds:
+        return False
+    corners = {(bounds[0], bounds[1]), (bounds[2], bounds[1]), (bounds[2], bounds[3]), (bounds[0], bounds[3])}
+    points = {tuple(float(c) for c in p.split("x")) for p in cfg.vector("bed_shape") or []}
+    return points == corners
 
 
 def _bed_width(cfg) -> Optional[float]:

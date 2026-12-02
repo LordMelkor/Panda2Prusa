@@ -258,8 +258,8 @@ The result lands in `dist\Panda2Prusa.exe`.
   printers use their own purging volumes). With `--printer bambu` the tower purges
   Bambu's prime volume per change, so its waste and time estimates read lower than
   Bambu Studio's.
-- With `--plates-as-beds`, only the first plate's colour changes/pauses and wipe tower
-  position are carried over, and PrusaSlicer's command line cannot slice such a file (its
+- With `--plates-as-beds`, only the first plate's colour changes/pauses are carried over
+  (each bed gets its own wipe tower position), and PrusaSlicer's command line cannot slice such a file (its
   GUI can). One file per plate (the default) has neither limitation.
 
 ## Things PrusaSlicer does that are not conversion problems
@@ -310,7 +310,7 @@ upstream and are fixed here:
 | Bug | Fix |
 |---|---|
 | With `--bambu-settings`, Bambu filament start/end G-code (Bambu's exhaust fan `M106 P3`, Bambu-only placeholders such as `bed_temperature_initial_layer`) was copied, and PrusaSlicer refused to export G-code. | It is not carried over; the PrusaSlicer filament presets' own G-code applies, and a note says so. |
-| Objects kept their position on Bambu's 256 mm bed, so a plate could hang off a smaller Prusa bed (CORE One, MK4, MINI) and PrusaSlicer reported all objects outside the print volume. | Each plate moves as a whole, just far enough to lie on the bed. A plate larger than the bed is centred, with a note. The wipe tower moves with the first plate. If the bed edge then pushes the tower onto that plate's objects, you get a note to check it. |
+| Objects kept their position on Bambu's 256 mm bed, so a plate could hang off a smaller Prusa bed (CORE One, MK4, MINI) and PrusaSlicer reported all objects outside the print volume. | Each plate moves as a whole, just far enough for its printed parts to lie on the bed (modifiers and negative volumes do not count). A plate larger than the bed is centred, with a note. Each bed's wipe tower moves with its plate. If the bed edge then pushes a tower onto the objects, you get a note to check it. A bed that is not rectangular is treated as the rectangle around it, with a note. |
 | Multi-line text settings (such as the `printer_notes` of a Prusa profile used inside Bambu Studio) were written raw into `Slic3r_PE.config`, corrupting it; PrusaSlicer crashed loading the project. | Line breaks are escaped on writing, as PrusaSlicer does. |
 
 ## Running the tests
