@@ -33,24 +33,34 @@ jobs:
 
 
   system-python:
-    # The README's install route: the distribution's Python and Tk, in a tool
-    # environment, with the desktop entry installed and removed again.
+    # The README's install route: uv tool install with the distribution's Python and
+    # Tk, the desktop entry, and the one-step uninstall, all in temporary directories.
     runs-on: ubuntu-24.04
+    env:
+      UV_TOOL_DIR: ${{ runner.temp }}/tools
+      UV_TOOL_BIN_DIR: ${{ runner.temp }}/bin
+      XDG_DATA_HOME: ${{ runner.temp }}/share
     steps:
       - uses: actions/checkout@v7
       - name: Install
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb python3-venv python3-tk desktop-file-utils
+          pipx install uv
+      - name: Tests (GUI under Xvfb; Tk must open)
+        run: |
           /usr/bin/python3 -m venv venv
           venv/bin/python -m pip install . pytest
-      - name: Tests (GUI under Xvfb)
-        run: xvfb-run -a venv/bin/python -m pytest -q -rs
-      - name: Desktop entry install and uninstall
-        env:
-          XDG_DATA_HOME: ${{ runner.temp }}/share
+          xvfb-run -a venv/bin/python -c "import tkinter; tkinter.Tk().destroy()"
+          xvfb-run -a venv/bin/python -m pytest -q -rs
+      - name: Install, add to the launcher, uninstall
         run: |
-          venv/bin/panda2prusa-gui --install-desktop
-          desktop-file-validate "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
-          venv/bin/panda2prusa-gui --uninstall-desktop
-          test ! -e "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
+          entry="$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
+          uv tool install --python /usr/bin/python3 .
+          xvfb-run -a "$UV_TOOL_DIR/panda2prusa/bin/python" -c "import tkinter; tkinter.Tk().destroy()"
+          "$UV_TOOL_BIN_DIR/panda2prusa" --help > /dev/null
+          "$UV_TOOL_BIN_DIR/panda2prusa-gui" --install-desktop
+          desktop-file-validate "$entry"
+          "$UV_TOOL_BIN_DIR/panda2prusa-gui" --uninstall
+          test ! -e "$entry"
+          test ! -e "$UV_TOOL_DIR/panda2prusa"

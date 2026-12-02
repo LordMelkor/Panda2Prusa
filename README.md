@@ -75,9 +75,9 @@ settings as well, one option brings them along as project presets.
   Arachne options, prime tower width. Written as a project print preset named after the file.
 - **Filament settings** per extruder: type, colour, temperatures (bed temperature follows
   the plate type chosen in Bambu Studio), flow ratio, max volumetric speed, cooling rules,
-  shrinkage compensation, abrasive flag, retraction overrides, filament start/end G-code.
-  Written as project filament presets; your selected presets fill in what Bambu Studio has
-  no setting for.
+  shrinkage compensation, abrasive flag, retraction overrides. Written as project
+  filament presets; your selected presets fill in what Bambu Studio has no setting for,
+  and supply the filament start/end G-code (Bambu's is written for Bambu printers).
 - **Kept from your PrusaSlicer presets** on a Prusa printer even in this mode: ooze
   prevention and standby temperature (the XL parks its tools cold), and each filament's
   max volumetric speed is capped at your filament preset's value, which is the speed the
@@ -160,7 +160,7 @@ installer; on Linux, install Tk as shown above.
 
 ```
 pip install -r requirements.txt
-python -m panda2prusa.gui          # the GUI
+python -m panda2prusa.gui_launch   # the GUI
 python -m panda2prusa --help       # the command line
 ```
 
