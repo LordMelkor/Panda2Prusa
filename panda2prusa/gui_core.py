@@ -42,14 +42,26 @@ def parse_plates(text: str) -> Optional[List[int]]:
     return plates
 
 
-def filament_summary(names: List[str]) -> str:
-    """["PETG", "PLA", "PETG"] -> "2 × PETG, 1 × PLA"."""
-    if not names:
-        return "none painted or assigned"
-    counts: dict = {}
-    for name in names:
-        counts[name] = counts.get(name, 0) + 1
-    return ", ".join(f"{n} × {name}" for name, n in counts.items())
+def swatches(colors: List[str], types: List[str], used: List[int]) -> List[tuple]:
+    """(slot, "#rrggbb" or None, filament type) for each used filament slot."""
+    out = []
+    for slot in used:
+        c = colors[slot - 1] if 0 < slot <= len(colors) else ""
+        color = c[:7] if c.startswith("#") and len(c) >= 7 else None
+        out.append((slot, color, types[slot - 1] if 0 < slot <= len(types) else ""))
+    return out
+
+
+def line_kind(line: str) -> Optional[str]:
+    """How the log shows a line: "ok", "note", "error" or plain (None)."""
+    text = line.strip()
+    if text.startswith("Done."):
+        return "ok"
+    if text.startswith("ERROR") or text.startswith("Could not"):
+        return "error"
+    if text.startswith("note:"):
+        return "note"
+    return None
 
 
 def needs_mapping(used: List[int]) -> bool:
@@ -85,7 +97,6 @@ class Outcome:
     ok: bool
     lines: List[str]
     outputs: List[str] = field(default_factory=list)
-    notes: List[str] = field(default_factory=list)
 
 
 def summary_lines(result: ConversionResult, config_shown: bool = False) -> List[str]:
@@ -129,4 +140,4 @@ def run_conversion(request: ConvertRequest, convert: Callable = convert_file) ->
     except Exception:
         return Outcome(False, ["ERROR:", traceback.format_exc()])
     config_shown = request.prusa_config_dir is not None  # the window pinned it at startup and said so
-    return Outcome(True, summary_lines(result, config_shown), list(result.outputs), list(result.stats.warnings))
+    return Outcome(True, summary_lines(result, config_shown), list(result.outputs))

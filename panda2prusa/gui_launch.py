@@ -20,7 +20,7 @@ _TK_PACKAGES = (
 )
 
 _UV_HINT = (
-    "Or install Panda2Prusa with a uv-managed Python, which includes Tk:\n"
+    "Or install Panda2Prusa with a uv-managed Python, which includes Tk but draws plain bitmap fonts:\n"
     "    uv tool install --managed-python <this repository or folder>"
 )
 

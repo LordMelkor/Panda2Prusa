@@ -1,13 +1,13 @@
-"""The GUI logic both windows share, tested without a display."""
+"""The GUI's logic, tested without a display."""
 
 import os
 
 import pytest
 
+from panda2prusa import gui_core
 from panda2prusa.convert import PLATES_BEDS, PLATES_SPLIT
 from panda2prusa.gui_core import (
     ConvertRequest,
-    filament_summary,
     needs_mapping,
     output_after_input_change,
     parse_plates,
@@ -71,31 +71,26 @@ def test_run_conversion_reports_success_and_failure(tmp_path):
     assert not failed.ok and failed.lines[0] == "ERROR:" and "disk full" in failed.lines[1]
 
 
-_FP = ["flatpak", "run", "--file-forwarding", "com.prusa3d.PrusaSlicer", "@@", "m.3mf", "@@"]
+def test_swatches_take_colour_and_type_per_used_slot():
+    colors = ["#2E7D32FF", "red", "#ECEFF1"]
+    types = ["PLA", "PLA"]
+    assert gui_core.swatches(colors, types, [1, 2, 3, 5]) == [
+        (1, "#2E7D32", "PLA"),  # alpha dropped
+        (2, None, "PLA"),  # not a hex colour
+        (3, "#ECEFF1", ""),  # no type known
+        (5, None, ""),  # slot beyond the file's lists
+    ]
 
 
 @pytest.mark.parametrize(
-    "platform, installed, flatpak, prefer_flatpak, expected",
+    "line, kind",
     [
-        ("linux", {"prusa-slicer": "/usr/bin/prusa-slicer"}, False, False, ["/usr/bin/prusa-slicer", "m.3mf"]),
-        ("linux", {}, True, False, _FP),
-        ("linux", {"prusa-slicer": "/usr/bin/prusa-slicer"}, True, True, _FP),  # its config was the one read
-        ("linux", {"prusa-slicer": "/usr/bin/prusa-slicer"}, True, False, ["/usr/bin/prusa-slicer", "m.3mf"]),
-        ("linux", {}, False, False, None),
-        ("darwin", {}, False, False, ["open", "-a", "PrusaSlicer", "m.3mf"]),
-        ("win32", {r"C:\P\Prusa3D\PrusaSlicer\prusa-slicer.exe": r"C:\P\Prusa3D\PrusaSlicer\prusa-slicer.exe"}, False, False,
-         [r"C:\P\Prusa3D\PrusaSlicer\prusa-slicer.exe", "m.3mf"]),
-        ("win32", {}, False, False, None),
+        ("Done. 3 objects", "ok"),
+        ("  note: wipe tower moved", "note"),
+        ("ERROR:", "error"),
+        ("Could not start PrusaSlicer.", "error"),
+        ("  Written: a.3mf", None),
     ],
 )
-def test_open_command(platform, installed, flatpak, prefer_flatpak, expected):
-    from panda2prusa.prusaslicer_app import open_command
-
-    which = installed.get
-    env = {"ProgramFiles": r"C:\P"}
-    assert open_command(["m.3mf"], platform, which, flatpak, prefer_flatpak, env) == expected
-
-
-def test_filament_summary():
-    assert filament_summary(["PETG", "PLA", "PETG"]) == "2 × PETG, 1 × PLA"
-    assert filament_summary([]) == "none painted or assigned"
+def test_line_kind(line, kind):
+    assert gui_core.line_kind(line) == kind

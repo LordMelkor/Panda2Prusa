@@ -145,3 +145,26 @@ def test_launcher_passes_the_file_to_the_window(tk_root, tmp_path, monkeypatch):
         for app in opened:
             app.master.destroy()
     assert [app.input_var.get() for app in opened] == [inp]
+
+
+def test_abandoning_a_printer_file_keeps_the_previous_choice(tk_root, monkeypatch):
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win)
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: "")  # dialog cancelled
+        app.printer_var.set(gui._BROWSE_LABEL)
+        app._printer_selected()
+        first = app.printer_var.get()
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: "/x/my.ini")
+        app.printer_var.set(gui._BROWSE_LABEL)
+        app._printer_selected()
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: "")
+        app.printer_var.set(gui._BROWSE_LABEL)
+        app._printer_selected()
+        second = app.printer_var.get()
+        auto = app.printer_box["values"][0]
+    finally:
+        win.destroy()
+    assert first == auto
+    assert second == "File: /x/my.ini"  # not reset to the first entry
