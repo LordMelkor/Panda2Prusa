@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-tkinter = pytest.importorskip("tkinter")
+tkinter = pytest.importorskip("tkinter", exc_type=ImportError)  # also a missing libtk
 
 from panda2prusa import gui  # noqa: E402
 from test_plates import make_project

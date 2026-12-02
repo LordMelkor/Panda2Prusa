@@ -41,7 +41,7 @@ def test_gui_without_tk_prints_advice(monkeypatch, capsys):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="X11 display only matters on Linux")
 def test_gui_without_display_prints_advice(monkeypatch, capsys):
-    pytest.importorskip("tkinter")
+    pytest.importorskip("tkinter", exc_type=ImportError)
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     assert gui_launch.main([]) == 1

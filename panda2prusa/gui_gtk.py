@@ -57,13 +57,34 @@ def _home(path: str) -> str:
     return "~" + path[len(home):] if path.startswith(home + os.sep) else path
 
 
-def _dot(colour: Optional[str]) -> Gtk.Label:
-    label = Gtk.Label()
-    if colour and colour.startswith("#") and len(colour) >= 7:
-        label.set_markup(f'<span foreground="{GLib.markup_escape_text(colour[:7])}" size="x-large">●</span>')
-    else:
-        label.set_markup('<span size="x-large">○</span>')
-    return label
+_DOT_CSS = """
+.p2p-dot { min-width: 14px; min-height: 14px; border-radius: 9999px;
+           box-shadow: inset 0 0 0 1px alpha(currentColor, 0.3); }
+"""
+_dot_classes: set = set()  # hex colours with a CSS class
+_css = None
+
+
+def _dot(colour: Optional[str]) -> Gtk.Widget:
+    """A filament colour swatch: a filled circle with a faint outline, so white shows."""
+    global _css
+    if _css is None:
+        _css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), _css, 600)
+    dot = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+    dot.add_css_class("p2p-dot")
+    hex6 = colour[1:7].lower() if colour and colour.startswith("#") and len(colour) >= 7 else ""
+    if hex6 and all(c in "0123456789abcdef" for c in hex6):
+        name = "p2p-dot-" + hex6
+        if hex6 not in _dot_classes:
+            _dot_classes.add(hex6)
+            css = _DOT_CSS + "".join(f".p2p-dot-{h} {{ background-color: #{h}; }}\n" for h in sorted(_dot_classes))
+            if hasattr(_css, "load_from_string"):  # GTK 4.12+
+                _css.load_from_string(css)
+            else:
+                _css.load_from_data(css, -1)
+        dot.add_css_class(name)
+    return dot
 
 
 class Window(Adw.ApplicationWindow):
@@ -129,7 +150,7 @@ class Window(Adw.ApplicationWindow):
         self.file_row.add_prefix(Gtk.Image(icon_name="document-open-symbolic"))
         project.add(self.file_row)
         self.filaments_row = Adw.ActionRow(title="Filaments")
-        self.filament_dots = Gtk.Box(spacing=2)
+        self.filament_dots = Gtk.Box(spacing=6)
         self.filaments_row.add_suffix(self.filament_dots)
         project.add(self.filaments_row)
         page.add(project)
