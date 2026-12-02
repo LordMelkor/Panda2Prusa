@@ -90,6 +90,10 @@ class Translation:
     extruders: int
     slot_of_extruder: Dict[int, int]  # prusa extruder -> bambu filament slot
     wipe_tower_pos: Optional[tuple] = None  # (x, y, rotation) if a wipe tower is used
+    # Bambu's position for the tower and its (width, estimated depth), so the writer
+    # can move the tower with its plate and keep it on the bed (place_wipe_tower).
+    wipe_tower_source: Optional[tuple] = None
+    wipe_tower_size: Optional[tuple] = None
 
 
 # -- helpers ----------------------------------------------------------------------------
@@ -178,6 +182,19 @@ def _wall_sequence(value: Optional[str]) -> Optional[str]:
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
+
+
+def place_wipe_tower(source: tuple, size: tuple, bed: Optional[tuple], shift: tuple = (0.0, 0.0)) -> tuple:
+    """(x, y, clamped): the tower's front-left corner moved by ``shift`` and kept on
+    the bed ``(x0, y0, x1, y1)``; ``clamped`` tells whether keeping it on the bed moved
+    it further. Pure."""
+    x, y = source[0] + shift[0], source[1] + shift[1]
+    if not bed:
+        return x, y, False
+    width, depth = size
+    cx = _clamp(x, bed[0], max(bed[0], bed[2] - width))
+    cy = _clamp(y, bed[1], max(bed[1], bed[3] - depth))
+    return cx, cy, abs(cx - x) > 1e-6 or abs(cy - y) > 1e-6
 
 
 def _bed_bounds(cfg: PrusaConfig) -> Optional[tuple]:
@@ -350,7 +367,9 @@ def translate_project(
         _apply_filament_rules(bambu, cfg, n_ext, slot_of_extruder, target, warnings)
 
     # --- project keys -------------------------------------------------------------
-    wipe_pos = _apply_project_keys(bambu, cfg, n_ext, slot_of_extruder, plate_index, target, warnings)
+    wipe_pos, wipe_source, wipe_size = _apply_project_keys(
+        bambu, cfg, n_ext, slot_of_extruder, plate_index, target, warnings
+    )
 
     # --- cleanup ------------------------------------------------------------------
     for k in _STRIP_KEYS:
@@ -362,7 +381,7 @@ def translate_project(
     cfg.resize_vectors(n_ext, per_ext_keys)
     cfg.resize_vectors(2, S.MACHINE_LIMITS_KEYS)
     validate(cfg, defaults, warnings)
-    return Translation(cfg, warnings, n_ext, slot_of_extruder, wipe_pos)
+    return Translation(cfg, warnings, n_ext, slot_of_extruder, wipe_pos, wipe_source, wipe_size)
 
 
 # -- print ----------------------------------------------------------------------------------
@@ -741,7 +760,9 @@ def _apply_project_keys(
     plate_index: int,
     target: TargetPresets,
     warnings: list,
-) -> Optional[tuple]:
+) -> tuple:
+    """Set the project-wide keys. Returns the wipe tower's (x, y, rotation), Bambu
+    (x, y) and (width, estimated depth), or three Nones if Bambu has no position."""
     cfg.set("colorprint_heights", "")
 
     # Purging. Bambu's flush_volumes_matrix (hundreds of mm³ per change) is what the
@@ -784,17 +805,16 @@ def _apply_project_keys(
         x, y = _num(xs[i]), _num(ys[i])
         if x is not None and y is not None:
             rot = _num(bambu.scalar("wipe_tower_rotation_angle")) or 0.0
-            bounds = _bed_bounds(cfg)
             width = _num(cfg.get("wipe_tower_width")) or 60.0
-            if bounds:
-                depth = max(width, _estimated_tower_depth(cfg, n_ext, width))
-                x = _clamp(x, bounds[0], max(bounds[0], bounds[2] - width))
-                y = _clamp(y, bounds[1], max(bounds[1], bounds[3] - depth))
+            size = (width, max(width, _estimated_tower_depth(cfg, n_ext, width)))
+            source = (x, y)
+            x, y, _ = place_wipe_tower(source, size, _bed_bounds(cfg))
             pos = (x, y, rot)
             cfg.set("wipe_tower_x", f"{x:g}")
             cfg.set("wipe_tower_y", f"{y:g}")
             cfg.set("wipe_tower_rotation_angle", f"{rot:g}")
-    return pos
+            return pos, source, size
+    return pos, None, None
 
 
 # -- per-object / per-volume / per-range settings -------------------------------------------

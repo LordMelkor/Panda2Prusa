@@ -245,3 +245,43 @@ def test_multi_line_bambu_text_stays_one_config_line(tmp_path):
     assert all(line.startswith(";") for line in text.splitlines() if line)
     cfg = PrusaConfig.from_slic3r_pe_text(text)
     assert cfg.get("printer_notes") == notes.replace("\n", "\\n")
+
+
+def _wipe_tower(path):
+    with zipfile.ZipFile(path) as z:
+        info = z.read("Metadata/Prusa_Slicer_wipe_tower_information.xml").decode()
+        config = z.read("Metadata/Slic3r_PE.config").decode()
+    xml = tuple(float(re.search(f'{k}="([^"]+)"', info).group(1)) for k in ("position_x", "position_y"))
+    cfg = tuple(float(re.search(rf"^; wipe_tower_{k} = (\S+)$", config, re.M).group(1)) for k in ("x", "y"))
+    assert xml == cfg  # PrusaSlicer reads the XML; the config copy must agree with it
+    return xml
+
+
+def _tower_project(tmp_path, objects, tower):
+    return make_project(
+        tmp_path / "p.3mf",
+        objects,
+        enable_prime_tower="1",
+        prime_tower_width="35",
+        wipe_tower_x=[f"{tower[0]:g}"],
+        wipe_tower_y=[f"{tower[1]:g}"],
+    )
+
+
+def test_wipe_tower_moves_with_its_plate(tmp_path):
+    src = _tower_project(tmp_path, [(1, 1, 1, 30.0, 225.0), (2, 1, 2, 100.0, 215.0)], (150.0, 150.0))
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), printer=_printer_ini(tmp_path, 250, 210))
+    assert any("moved by +0.0, -25.0 mm" in w for w in r.stats.warnings), r.stats.warnings
+    assert _wipe_tower(out) == (pytest.approx(150.0), pytest.approx(125.0))
+    assert not any("wipe tower" in w and "overlap" in w for w in r.stats.warnings)
+
+
+def test_wipe_tower_pushed_onto_the_objects_is_reported(tmp_path):
+    # the tower fits behind the object on Bambu's 256 mm bed, not on a 210 mm deep one
+    src = _tower_project(tmp_path, [(1, 1, 1, 150.0, 170.0), (2, 1, 2, 30.0, 30.0)], (150.0, 200.0))
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), printer=_printer_ini(tmp_path, 250, 210))
+    x, y = _wipe_tower(out)
+    assert y < 180  # kept on the bed, now over the object at y 170-180
+    assert any("wipe tower" in w and "overlap" in w for w in r.stats.warnings), r.stats.warnings

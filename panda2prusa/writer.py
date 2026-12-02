@@ -33,7 +33,14 @@ from . import ns
 from .paint import transform_states, used_states, PaintError
 from .reader import BambuProject, Part, PLATE_GAP, ROOT_MODEL
 from .transform import Transform
-from .translate import TargetPresets, Translation, _bed_bounds, translate_object_settings, translate_project
+from .translate import (
+    TargetPresets,
+    Translation,
+    _bed_bounds,
+    place_wipe_tower,
+    translate_object_settings,
+    translate_project,
+)
 
 # Attributes to strip from triangles (production + bambu extensions).
 _DROP_ATTRS = {
@@ -477,6 +484,25 @@ def write_prusa_3mf(
         elif dx or dy:
             warnings.append(f"{label} moved by {dx:+.1f}, {dy:+.1f} mm to lie on the printer's {bed_size} bed")
 
+    # The wipe tower (PrusaSlicer has one, on bed 1) stays where it was relative to the
+    # first plate's objects, as far as the bed allows.
+    if translation and translation.wipe_tower_source and translation.config.get("wipe_tower") == "1":
+        first = selected_plates[0] if selected_plates else None
+        fx, fy = plate_fit.get(first, (0.0, 0.0))
+        x, y, clamped = place_wipe_tower(translation.wipe_tower_source, translation.wipe_tower_size, bed, (fx, fy))
+        translation.wipe_tower_pos = (x, y, translation.wipe_tower_pos[2])
+        translation.config.set("wipe_tower_x", f"{x:g}")
+        translation.config.set("wipe_tower_y", f"{y:g}")
+        box = plate_boxes.get(first)
+        if clamped and box:
+            w, d = translation.wipe_tower_size
+            if _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
+                label = f"plate {first}" if first is not None else "the model"
+                warnings.append(
+                    f"the wipe tower was moved to stay on the printer's bed and may now overlap "
+                    f"{label}: check its position in PrusaSlicer"
+                )
+
     build = ET.SubElement(model, ns.q(ns.CORE, "build"))
     items_written = 0
     for bi, key, plate, (ox, oy) in placed:
@@ -585,6 +611,10 @@ def fit_on_bed(box: tuple, bed: tuple) -> tuple:
         else:
             out.append(0.0)
     return out[0], out[1], fits
+
+
+def _overlaps(a: tuple, b: tuple) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
 def _union(a: Optional[tuple], b: tuple) -> tuple:
