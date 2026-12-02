@@ -389,3 +389,22 @@ def test_tower_switched_off_is_still_placed_for_a_later_switch_on(tmp_path):
     r = convert_file(src, str(out), prusa_config_dir=config_dir)
     assert _wipe_tower(out) == (pytest.approx(150.0), pytest.approx(125.0))
     assert not any("wipe tower" in w for w in r.stats.warnings), r.stats.warnings
+
+
+def test_a_failed_write_leaves_an_existing_output_untouched(tmp_path, monkeypatch):
+    """The output is replaced only once it is complete: a conversion that fails or is cut
+    off half way (the GUI closed, the disk full) keeps the previous file."""
+    from panda2prusa import writer
+
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
+    out = tmp_path / "out.3mf"
+    out.write_bytes(b"previous result")
+
+    def fail(_project):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(writer, "_pick_thumbnail", fail)  # called while the archive is assembled
+    with pytest.raises(OSError):
+        convert_file(src, str(out), printer="bambu")
+    assert out.read_bytes() == b"previous result"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("out")] == ["out.3mf"]
