@@ -259,10 +259,19 @@ The result lands in `dist\Panda2Prusa.exe`.
   Bambu's prime volume per change, so its waste and time estimates read lower than
   Bambu Studio's.
 - With `--plates-as-beds`, only the first plate's colour changes/pauses are carried over
-  (each bed gets its own wipe tower position), and PrusaSlicer's command line cannot slice such a file (its
-  GUI can). One file per plate (the default) has neither limitation.
+  (each bed gets its own wipe tower position), and PrusaSlicer's command line cannot slice
+  such a file (its GUI can). One file per plate (the default) has neither limitation.
 
 ## Things PrusaSlicer does that are not conversion problems
+
+- **Whether there is a wipe tower comes from your print preset.** With your presets kept
+  (the default), the converter does not switch the tower on or off: multi-tool printers
+  such as the XL and the CORE One INDX can print several colours without one, and their
+  Prusa print profiles have it off. Many people get cleaner colour changes with the tower
+  on; to use it, switch on *Print Settings > Multiple Extruders > Wipe tower > Enable* in
+  PrusaSlicer and save that print preset, then convert. The tower goes where Bambu Studio
+  had it; if the Bambu project had no prime tower, that is only Bambu's default spot, and
+  you get a note when it overlaps the objects.
 
 - **The wipe tower is stepped and stops below the top of the model.** PrusaSlicer sizes each
   tower layer by the colour changes at that height and above, and prints no tower at all

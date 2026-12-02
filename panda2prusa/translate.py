@@ -95,6 +95,9 @@ class Translation:
     # with that bed's objects and kept on the bed (place_wipe_tower).
     wipe_tower_sources: List[tuple] = field(default_factory=list)
     wipe_tower_size: Optional[tuple] = None
+    # Bambu printed a prime tower, so its positions were kept clear of the objects;
+    # otherwise they are only Bambu's defaults.
+    wipe_tower_used_by_bambu: bool = False
 
 
 # -- helpers ----------------------------------------------------------------------------
@@ -382,7 +385,10 @@ def translate_project(
     cfg.resize_vectors(n_ext, per_ext_keys)
     cfg.resize_vectors(2, S.MACHINE_LIMITS_KEYS)
     validate(cfg, defaults, warnings)
-    return Translation(cfg, warnings, n_ext, slot_of_extruder, wipe_pos, wipe_sources, wipe_size)
+    return Translation(
+        cfg, warnings, n_ext, slot_of_extruder, wipe_pos, wipe_sources, wipe_size,
+        wipe_tower_used_by_bambu=K.to_bool(bambu.scalar("enable_prime_tower") or "0") == "1",
+    )
 
 
 # -- print ----------------------------------------------------------------------------------

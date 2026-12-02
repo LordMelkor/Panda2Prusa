@@ -341,3 +341,40 @@ def test_round_bed_is_reported(tmp_path):
     )
     r = convert_file(src, str(tmp_path / "out.3mf"), printer=str(ini))
     assert any("not rectangular" in w for w in r.stats.warnings), r.stats.warnings
+
+
+def _install(tmp_path, print_settings):
+    """A PrusaSlicer configuration whose selected print preset is the user's own."""
+    d = tmp_path / "PrusaSlicer"
+    for kind in ("printer", "print", "filament"):
+        (d / kind).mkdir(parents=True)
+    (d / "PrusaSlicer.ini").write_text(
+        "version = 2.9.7\n[presets]\nprinter = Two Tools\nprint = Mine\nfilament = PLA\nfilament_1 = PLA\n",
+        encoding="utf-8",
+    )
+    (d / "printer" / "Two Tools.ini").write_text(
+        "bed_shape = 0x0,250x0,250x210,0x210\nmax_print_height = 220\nnozzle_diameter = 0.4,0.4\n"
+        "retract_length = 0.8,0.8\ngcode_flavor = marlin2\n",
+        encoding="utf-8",
+    )
+    (d / "print" / "Mine.ini").write_text(print_settings, encoding="utf-8")
+    (d / "filament" / "PLA.ini").write_text("filament_type = PLA\n", encoding="utf-8")
+    return str(d)
+
+
+@pytest.mark.parametrize("bambu_tower, warned", [("0", True), ("1", False)])
+def test_tower_the_user_switched_on_is_checked_against_the_objects(tmp_path, bambu_tower, warned):
+    """With Bambu's prime tower off, its stored position was never placed around the
+    objects; a tower the user's PrusaSlicer preset switches on may land on them."""
+    src = make_project(
+        tmp_path / "p.3mf",
+        [(1, 1, 1, 150.0, 150.0), (2, 1, 2, 30.0, 30.0)],
+        enable_prime_tower=bambu_tower,
+        wipe_tower_x=["140"],
+        wipe_tower_y=["140"],
+    )
+    config_dir = _install(tmp_path, "layer_height = 0.2\nwipe_tower = 1\nwipe_tower_width = 35\n")
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), prusa_config_dir=config_dir)
+    assert _wipe_tower(out) == (140.0, 140.0)
+    assert any("wipe tower" in w and "overlap plate 1" in w for w in r.stats.warnings) == warned, r.stats.warnings

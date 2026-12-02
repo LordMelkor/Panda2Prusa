@@ -503,12 +503,17 @@ def write_prusa_3mf(
             towers.append((x, y))
             box = plate_boxes.get(plate)
             w, d = translation.wipe_tower_size
-            if clamped and box and _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
+            # A tower Bambu printed was clear of the objects; it can only reach them by
+            # being kept on the bed. One Bambu never printed sits at a default spot.
+            unchecked = clamped or not translation.wipe_tower_used_by_bambu
+            if unchecked and box and _overlaps((x, y, x + w, y + d), (box[0] + fx, box[1] + fy, box[2] + fx, box[3] + fy)):
                 label = f"plate {plate}" if plate is not None else "the model"
-                warnings.append(
-                    f"the wipe tower was moved to stay on the printer's bed and may now overlap "
-                    f"{label}: check its position in PrusaSlicer"
+                why = (
+                    "was moved to stay on the printer's bed"
+                    if translation.wipe_tower_used_by_bambu
+                    else "uses Bambu's default position (the Bambu project had no prime tower)"
                 )
+                warnings.append(f"the wipe tower {why} and may overlap {label}: check its position in PrusaSlicer")
         x, y = towers[0]
         translation.wipe_tower_pos = (x, y, translation.wipe_tower_pos[2])
         translation.config.set("wipe_tower_x", f"{x:g}")
