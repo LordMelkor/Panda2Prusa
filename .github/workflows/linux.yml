@@ -30,3 +30,29 @@ jobs:
           panda2prusa --help > /dev/null
           if panda2prusa-gui 2> gui.err; then exit 1; fi
           grep -q "X11 display" gui.err
+
+  gtk:
+    # The GTK 4 / libadwaita window, loaded from the system Python's PyGObject
+    # into a virtual environment, as a uv or pipx install on a desktop does.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 desktop-file-utils
+          /usr/bin/python3 -m venv venv
+          venv/bin/python -m pip install . pytest
+      - name: Tests (GTK window under Xvfb; a skip is a failure)
+        env:
+          P2P_REQUIRE_GTK: "1"
+          GSK_RENDERER: cairo
+        run: xvfb-run -a venv/bin/python -m pytest -q -rs
+      - name: Desktop entry install and uninstall
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/share
+        run: |
+          venv/bin/panda2prusa-gui --install-desktop
+          desktop-file-validate "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
+          venv/bin/panda2prusa-gui --uninstall-desktop
+          test ! -e "$XDG_DATA_HOME/applications/io.github.CupsOhJoe.Panda2Prusa.desktop"
