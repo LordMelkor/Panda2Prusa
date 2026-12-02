@@ -89,6 +89,9 @@ def test_prusaslicer_slices_converted_project(sample, tmp_path, printer, bambu_s
     out = tmp_path / "converted.3mf"
     result = convert_file(sample, str(out), printer=printer, bambu_settings=bambu_settings)
     assert result.stats.settings_written
+    too_big = [w for w in result.stats.warnings if "larger than the printer's" in w]
+    if too_big:
+        pytest.skip("cannot slice on this printer: " + too_big[0])
     project = read_bambu_3mf(sample)
     assert len(result.outputs) == max(1, len(project.plate_ids))
     gcode = ""

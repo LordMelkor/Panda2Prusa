@@ -189,6 +189,47 @@ def test_single_plate_project_keeps_its_name_and_positions(tmp_path):
     assert _items(out) == [("1", pytest.approx(30.0), pytest.approx(40.0))]
 
 
+def _printer_ini(tmp_path, width, depth):
+    p = tmp_path / f"bed{width:g}x{depth:g}.ini"
+    p.write_text(
+        f"printer_settings_id = Test {width:g}x{depth:g}\nbed_shape = 0x0,{width:g}x0,{width:g}x{depth:g},0x{depth:g}\n"
+        "max_print_height = 220\nnozzle_diameter = 0.4\nretract_length = 0.8\ngcode_flavor = marlin2\n",
+        encoding="utf-8",
+    )
+    return str(p)
+
+
+def test_plate_off_a_smaller_bed_is_moved_onto_it(tmp_path):
+    """Bambu beds are 256 mm; an object near the back of one lies outside a 250 x 210
+    Prusa bed unless the plate is moved, keeping the objects' layout."""
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 225.0), (2, 1, 1, 100.0, 215.0)])
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), printer=_printer_ini(tmp_path, 250, 210))
+    assert sorted(_items(out)) == [
+        ("1", pytest.approx(30.0), pytest.approx(200.0)),  # 10 mm cubes: back edge at 210
+        ("2", pytest.approx(100.0), pytest.approx(190.0)),
+    ]
+    assert any("moved by +0.0, -25.0 mm" in w for w in r.stats.warnings), r.stats.warnings
+
+
+def test_plate_that_fits_is_left_where_it_was(tmp_path):
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), printer=_printer_ini(tmp_path, 250, 210))
+    assert _items(out) == [("1", pytest.approx(30.0), pytest.approx(40.0))]
+    assert not any("plate" in w and "bed" in w for w in r.stats.warnings)
+
+
+def test_plate_larger_than_the_bed_is_centred_and_reported(tmp_path):
+    src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 100.0, 100.0), (2, 1, 1, 200.0, 100.0)])
+    out = tmp_path / "out.3mf"
+    r = convert_file(src, str(out), printer=_printer_ini(tmp_path, 100, 210))
+    xs = sorted(x for _, x, _ in _items(out))
+    # 110 mm of objects on a 100 mm wide bed: centred, 5 mm over each side
+    assert xs == [pytest.approx(-5.0), pytest.approx(95.0)]
+    assert any("larger than" in w for w in r.stats.warnings)
+
+
 def test_multi_line_bambu_text_stays_one_config_line(tmp_path):
     """A Bambu project made with a Prusa printer profile carries multi-line printer_notes.
     Written raw, the extra lines corrupt Slic3r_PE.config and PrusaSlicer 2.9.7 crashes

@@ -33,7 +33,7 @@ from . import ns
 from .paint import transform_states, used_states, PaintError
 from .reader import BambuProject, Part, PLATE_GAP, ROOT_MODEL
 from .transform import Transform
-from .translate import TargetPresets, Translation, translate_object_settings, translate_project
+from .translate import TargetPresets, Translation, _bed_bounds, translate_object_settings, translate_project
 
 # Attributes to strip from triangles (production + bambu extensions).
 _DROP_ATTRS = {
@@ -446,17 +446,44 @@ def write_prusa_3mf(
             "in one file: open it in the PrusaSlicer 2.9+ GUI (its command line is not bed-aware)"
         )
 
-    build = ET.SubElement(model, ns.q(ns.CORE, "build"))
-    items_written = 0
+    # A plate laid out on a Bambu bed may hang off a smaller Prusa bed: move each plate
+    # (all its objects together) just far enough to fit, or centre it if it cannot fit.
+    bed = _bed_bounds(translation.config) if translation else None
+    placed = []  # (build item, key, plate, shift back to the plate's own origin)
+    plate_boxes: dict = {}
     for bi in selected_items:
         key = _key(ROOT_MODEL, bi.objectid)
         if key not in id_map:
             continue
-        item = ET.SubElement(build, ns.q(ns.CORE, "item"))
-        item.set("objectid", id_map[key])
         plate = project.plate_of_object.get(bi.objectid)
         origin = project.plate_origins.get(plate, (0.0, 0.0))
-        shift = (-origin[0] + bed_index.get(plate, 0) * bed_width * (1.0 + PLATE_GAP), -origin[1])
+        placed.append((bi, key, plate, (-origin[0], -origin[1])))
+        if bed and bi.printable:
+            box = _xy_bounds(merged[key].element, _shifted_transform(bi.transform, (-origin[0], -origin[1])))
+            if box:
+                plate_boxes[plate] = _union(plate_boxes.get(plate), box)
+    plate_fit = {}
+    for plate, box in plate_boxes.items():
+        dx, dy, fits = fit_on_bed(box, bed)
+        plate_fit[plate] = (dx, dy)
+        label = f"plate {plate}" if plate is not None else "the model"
+        size = f"{box[2] - box[0]:.0f} x {box[3] - box[1]:.0f} mm"
+        bed_size = f"{bed[2] - bed[0]:g} x {bed[3] - bed[1]:g} mm"
+        if not fits:
+            warnings.append(
+                f"{label} ({size}) is larger than the printer's {bed_size} bed: centred on it; "
+                "rotate, scale or split it in PrusaSlicer"
+            )
+        elif dx or dy:
+            warnings.append(f"{label} moved by {dx:+.1f}, {dy:+.1f} mm to lie on the printer's {bed_size} bed")
+
+    build = ET.SubElement(model, ns.q(ns.CORE, "build"))
+    items_written = 0
+    for bi, key, plate, (ox, oy) in placed:
+        item = ET.SubElement(build, ns.q(ns.CORE, "item"))
+        item.set("objectid", id_map[key])
+        fx, fy = plate_fit.get(plate, (0.0, 0.0))
+        shift = (ox + fx + bed_index.get(plate, 0) * bed_width * (1.0 + PLATE_GAP), oy + fy)
         transform = _shifted_transform(bi.transform, shift)
         if transform.strip():
             item.set("transform", transform)
@@ -538,6 +565,43 @@ def _shifted_transform(text: str, shift: tuple) -> str:
     m[9] += shift[0]
     m[10] += shift[1]
     return Transform(tuple(m)).to_string()
+
+
+def fit_on_bed(box: tuple, bed: tuple) -> tuple:
+    """(dx, dy, fits): the smallest move putting the XY box ``(x0, y0, x1, y1)`` on the
+    bed ``(x0, y0, x1, y1)``. On an axis where the box is wider than the bed it is
+    centred instead and ``fits`` is False. Pure."""
+    eps = 1e-6
+    out = []
+    fits = True
+    for lo, hi, blo, bhi in ((box[0], box[2], bed[0], bed[2]), (box[1], box[3], bed[1], bed[3])):
+        if hi - lo > bhi - blo + eps:
+            fits = False
+            out.append((blo + bhi) / 2 - (lo + hi) / 2)
+        elif lo < blo - eps:
+            out.append(blo - lo)
+        elif hi > bhi + eps:
+            out.append(bhi - hi)
+        else:
+            out.append(0.0)
+    return out[0], out[1], fits
+
+
+def _union(a: Optional[tuple], b: tuple) -> tuple:
+    if a is None:
+        return b
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _xy_bounds(obj, transform: str) -> Optional[tuple]:
+    """XY bounding box of an output object's mesh under a build item transform."""
+    m = Transform.parse(transform).m
+    xs, ys = [], []
+    for v in obj.iter(ns.q(ns.CORE, "vertex")):
+        x, y, z = float(v.get("x")), float(v.get("y")), float(v.get("z"))
+        xs.append(m[0] * x + m[3] * y + m[6] * z + m[9])
+        ys.append(m[1] * x + m[4] * y + m[7] * z + m[10])
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
 
 def _bed_width(cfg) -> Optional[float]:
