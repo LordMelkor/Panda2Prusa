@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Panda2Prusa
+GenericName=3MF Converter
+Comment=Convert Bambu Studio and OrcaSlicer projects to PrusaSlicer
+Exec=panda2prusa-gui %f
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;3DGraphics;
+MimeType=model/3mf;application/vnd.ms-package.3dmanufacturing-3dmodel+xml;
+Keywords=3mf;bambu;orca;prusa;slicer;
+StartupWMClass=Panda2prusa

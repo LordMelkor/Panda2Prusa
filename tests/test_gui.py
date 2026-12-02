@@ -8,11 +8,12 @@ gets its own window. Skipped where Tk cannot open a display.
 
 import os
 import time
-import tkinter
 
 import pytest
 
-from panda2prusa import gui
+tkinter = pytest.importorskip("tkinter")
+
+from panda2prusa import gui  # noqa: E402
 from test_plates import make_project
 
 
@@ -53,12 +54,79 @@ def test_gui_converts_in_every_settings_mode(tk_root, tmp_path, mode):
             else:
                 tk_root.after(50, poll)
 
+        app.input_var.set(inp)
+        app.output_var.set(outp)
+        app._start(inp, outp, [1], {1: 1, 2: 2})
+        busy = str(app.convert_button["state"])
+        app.convert()  # a second click while the first job runs
         app._start(inp, outp, [1], {1: 1, 2: 2})
         tk_root.after(50, poll)
         tk_root.mainloop()
         log = app.log.get("1.0", "end")
+        idle = str(app.convert_button["state"])
     finally:
         win.destroy()
     assert "ERROR" not in log, log
     assert "Done." in log, log
     assert os.path.exists(outp)
+    assert log.count("Converting") == 1, log
+    assert (busy, idle) == ("disabled", "normal")
+
+
+def test_gui_opens_with_an_input_file(tk_root, tmp_path):
+    """panda2prusa-gui FILE.3mf (a file manager's Open with) starts with that file loaded."""
+    inp = make_project(tmp_path / "Model.3MF", [(1, 1, 1, 100.0, 100.0)])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win, inp)
+        log = app.log.get("1.0", "end")
+    finally:
+        win.destroy()
+    assert app.input_var.get() == inp
+    assert app.output_var.get() == str(tmp_path / "Model_prusa.3mf")
+    assert "Loaded: Model.3MF" in log, log
+
+
+def test_gui_recovers_when_the_worker_cannot_start(tk_root, tmp_path, monkeypatch):
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0)])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win)
+        app.settings_var.set("none")
+
+        def refuse(self):
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(gui.threading.Thread, "start", refuse)
+        app._start(inp, str(tmp_path / "out.3mf"), [1], None)
+        state = str(app.convert_button["state"])
+        log = app.log.get("1.0", "end")
+    finally:
+        win.destroy()
+    assert (app.running, state) == (False, "normal")
+    assert "can't start new thread" in log
+
+
+def test_launcher_passes_the_file_to_the_window(tk_root, tmp_path, monkeypatch):
+    """panda2prusa-gui FILE.3mf, as a desktop entry's Exec=panda2prusa-gui %f runs it."""
+    from panda2prusa import gui_launch
+
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0)])
+    opened = []
+
+    class Recorded(gui.App):
+        def __init__(self, master, input_path=None):
+            super().__init__(master, input_path)
+            opened.append(self)
+
+    monkeypatch.setattr(gui, "App", Recorded)
+    monkeypatch.setattr(gui, "Tk", lambda className: tkinter.Toplevel(tk_root, class_=className))
+    monkeypatch.setattr(tkinter.Toplevel, "mainloop", lambda self, n=0: None, raising=False)
+    try:
+        assert gui_launch.main([inp]) == 0
+    finally:
+        for app in opened:
+            app.master.destroy()
+    assert [app.input_var.get() for app in opened] == [inp]

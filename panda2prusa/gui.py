@@ -8,6 +8,7 @@ settings should target, asks how to map the filaments, and reports what was writ
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import traceback
 from tkinter import (
@@ -39,6 +40,7 @@ from .convert import (
     describe,
     filament_label,
     installed_printers,
+    locate_prusaslicer,
     suggest_extruder_map,
     used_filaments,
 )
@@ -46,6 +48,14 @@ from .convert import (
 _AUTO_LABEL = "Auto: printer currently selected in PrusaSlicer"
 _BAMBU_LABEL = "Bambu Lab printer as-is (only if PrusaSlicer is not installed)"
 _BROWSE_LABEL = "Browse for an exported .ini / PrusaSlicer .3mf…"
+# Tk's own file dialog (Linux and other X11 systems) globs case-sensitively; give it
+# character classes. Windows and macOS use native dialogs that ignore case already.
+if sys.platform.startswith(("win", "darwin")):
+    _3MF, _INI = "*.3mf", "*.ini"
+else:
+    _3MF, _INI = "*.[3][mM][fF]", "*.[iI][nN][iI]"
+_3MF_TYPES = [("3mf files", _3MF)]
+_PROFILE_TYPES = [("PrusaSlicer config / project", f"{_INI} {_3MF}"), ("All files", "*")]
 
 
 def _center_on_screen(win, min_w: int = 0, min_h: int = 0) -> None:
@@ -59,7 +69,14 @@ def _center_on_screen(win, min_w: int = 0, min_h: int = 0) -> None:
 
 
 class App:
-    def __init__(self, master: Tk):
+    """One window; conversions run on a worker thread.
+
+    Job lifecycle: idle --Convert--> running --done or error--> idle. While running,
+    the Convert button is disabled and ``convert``/``_start`` do nothing, so a second
+    click cannot start a second writer on the same output file.
+    """
+
+    def __init__(self, master: Tk, input_path: str | None = None):
         self.master = master
         master.title("Panda2Prusa - Bambu to Prusa 3mf converter")
         master.minsize(620, 460)
@@ -71,6 +88,7 @@ class App:
         self.settings_var = StringVar(value="presets")  # presets | bambu | none
         self.printer_var = StringVar()
         self.printer_file: str | None = None
+        self.running = False
 
         row = 0
         Label(master, text="Input Bambu / Orca .3mf:").grid(row=row, column=0, sticky="w", padx=8, pady=(10, 2))
@@ -114,7 +132,8 @@ class App:
         self.printer_box.bind("<<ComboboxSelected>>", self._printer_selected)
         self._fill_printers()
         row += 1
-        Button(master, text="Convert", command=self.convert, height=2).grid(
+        self.convert_button = Button(master, text="Convert", command=self.convert, height=2)
+        self.convert_button.grid(
             row=row, column=0, columnspan=2, padx=8, pady=8, sticky="we"
         )
         row += 1
@@ -123,6 +142,11 @@ class App:
         master.grid_columnconfigure(0, weight=1)
         master.grid_rowconfigure(row, weight=1)
         _center_on_screen(master, 620, 460)
+        self._log(self.prusa_found.describe())
+        if self.prusa_found.note():
+            self._log(f"note: {self.prusa_found.note()}")
+        if input_path:
+            self.load_input(input_path)
 
     # -- helpers --------------------------------------------------------------
     def _log(self, msg: str) -> None:
@@ -132,13 +156,17 @@ class App:
         self.log.config(state=DISABLED)
 
     def _fill_printers(self) -> None:
+        # The configuration found at startup is the one the list shows and every
+        # conversion reads, even if another installation is used meanwhile.
+        self.prusa_found = locate_prusaslicer()
+        self.prusa_config_dir = self.prusa_found.config_dir
         values = []
-        cur = current_printer()
+        cur = current_printer(self.prusa_config_dir) if self.prusa_config_dir else None
         self.prusa_installed = bool(cur)
         if cur:
             values.append(f"{_AUTO_LABEL} ({cur})")
         try:
-            names = installed_printers()
+            names = installed_printers(self.prusa_config_dir) if self.prusa_config_dir else []
         except Exception:
             names = []
         values.extend(names)
@@ -170,7 +198,7 @@ class App:
         if self.printer_var.get() == _BROWSE_LABEL:
             path = filedialog.askopenfilename(
                 title="PrusaSlicer printer profile",
-                filetypes=[("PrusaSlicer config / project", "*.ini *.3mf"), ("All files", "*.*")],
+                filetypes=_PROFILE_TYPES,
             )
             if path:
                 self.printer_file = path
@@ -194,9 +222,11 @@ class App:
         return choice
 
     def pick_input(self) -> None:
-        path = filedialog.askopenfilename(filetypes=[("3mf files", "*.3mf")])
-        if not path:
-            return
+        path = filedialog.askopenfilename(filetypes=_3MF_TYPES)
+        if path:
+            self.load_input(path)
+
+    def load_input(self, path: str) -> None:
         self.input_var.set(path)
         base, _ = os.path.splitext(path)
         if not self.output_var.get():
@@ -222,11 +252,13 @@ class App:
             self._log(f"  could not inspect: {exc}")
 
     def pick_output(self) -> None:
-        path = filedialog.asksaveasfilename(defaultextension=".3mf", filetypes=[("3mf files", "*.3mf")])
+        path = filedialog.asksaveasfilename(defaultextension=".3mf", filetypes=_3MF_TYPES)
         if path:
             self.output_var.set(path)
 
     def convert(self) -> None:
+        if self.running:
+            return
         inp, outp = self.input_var.get(), self.output_var.get()
         if not inp or not outp:
             messagebox.showwarning("Missing paths", "Choose both an input and an output file.")
@@ -307,23 +339,31 @@ class App:
         _center_on_screen(dlg)
 
     def _start(self, inp, outp, plates, extruder_map) -> None:
-        self._log(f"Converting → {os.path.basename(outp)} …")
+        if self.running:
+            return
         settings_mode = self.settings_var.get()
         settings = settings_mode != "none"
         bambu_settings = settings_mode == "bambu"
         printer = self._printer_spec()
         layout = PLATES_BEDS if self.beds_var.get() else PLATES_SPLIT
-        threading.Thread(
-            target=self._run,
-            args=(inp, outp, plates, extruder_map, settings, bambu_settings, printer, layout),
-            daemon=True,
-        ).start()
+        self.running = True
+        self.convert_button.config(state=DISABLED)
+        self._log(f"Converting → {os.path.basename(outp)} …")
+        try:
+            threading.Thread(
+                target=self._run,
+                args=(inp, outp, plates, extruder_map, settings, bambu_settings, printer, layout),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._finished("ERROR:\n" + traceback.format_exc())
 
     def _run(self, inp, outp, plates, extruder_map, settings, bambu_settings, printer, layout) -> None:
         try:
             result = convert_file(
                 inp, outp, plates=plates, extruder_map=extruder_map, settings=settings,
                 bambu_settings=bambu_settings, printer=printer, plate_layout=layout,
+                prusa_config_dir=self.prusa_config_dir,
             )
             s = result.stats
             lines = [
@@ -340,6 +380,8 @@ class App:
                 ))
             if s.settings_written:
                 lines.append(f"  Settings: {result.target_description}")
+                if result.prusa_config:
+                    lines.append(f"  {result.prusa_config}")
                 lines.append(f"  Printer profile: {s.printer_name} ({s.extruders} extruders)")
                 lines.append(f"  Print profile:   {s.print_name}")
                 for i, name in enumerate(s.filament_names, start=1):
@@ -354,16 +396,24 @@ class App:
                 lines.append(f"  Settings not converted ({result.target_description})")
             for w in s.warnings:
                 lines.append(f"  note: {w}")
-            self.master.after(0, lambda: self._log("\n".join(lines)))
+            self.master.after(0, lambda: self._finished("\n".join(lines)))
         except Exception:
             err = traceback.format_exc()
-            self.master.after(0, lambda: self._log("ERROR:\n" + err))
+            self.master.after(0, lambda: self._finished("ERROR:\n" + err))
+
+    def _finished(self, message: str) -> None:
+        self._log(message)
+        self.running = False
+        self.convert_button.config(state=NORMAL)
 
 
-def main() -> None:
-    root = Tk()
-    App(root)
+def main(argv=None) -> int:
+    """``panda2prusa-gui [INPUT.3mf]``: an input path (e.g. from a file manager) is preloaded."""
+    args = list(argv or [])
+    root = Tk(className="panda2prusa")
+    App(root, args[0] if args else None)
     root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":

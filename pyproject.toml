@@ -27,7 +27,7 @@ Issues = "https://github.com/CupsOhJoe/panda2prusa/issues"
 panda2prusa = "panda2prusa.cli:main"
 
 [project.gui-scripts]
-panda2prusa-gui = "panda2prusa.gui:main"
+panda2prusa-gui = "panda2prusa.gui_launch:main"
 
 [tool.setuptools]
 packages = ["panda2prusa"]

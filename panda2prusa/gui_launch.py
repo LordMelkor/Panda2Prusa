@@ -1,0 +1,98 @@
+"""Start the GUI, or explain why it cannot start.
+
+Linux distributions ship Tk separately from Python, and Tk needs an X11 display
+(XWayland on Wayland desktops). Instead of a traceback, say what is missing and how
+to get it. This module must not import tkinter itself.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Mapping, Optional
+
+# (os-release IDs, command installing Tk for the distribution's own Python)
+_TK_PACKAGES = (
+    (("arch",), "sudo pacman -S tk"),
+    (("debian", "ubuntu"), "sudo apt install python3-tk"),
+    (("fedora", "rhel", "centos"), "sudo dnf install python3-tkinter"),
+    (("alpine",), "sudo apk add py3-tkinter"),
+)
+
+_UV_HINT = (
+    "Or install Panda2Prusa with a uv-managed Python, which includes Tk:\n"
+    "    uv tool install --managed-python <this repository or folder>"
+)
+
+
+def parse_os_release(text: str) -> dict:
+    out = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k.strip() and not k.lstrip().startswith("#"):
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def tk_install_command(os_release: Mapping[str, str]) -> Optional[str]:
+    """The package command for the distribution's Python, matched on ID then ID_LIKE."""
+    ids = [os_release.get("ID", "")] + os_release.get("ID_LIKE", "").split()
+    for distro in ids:
+        for known, command in _TK_PACKAGES:
+            if distro in known:
+                return command
+    return None
+
+
+def tk_missing_message(error: str, os_release: Mapping[str, str], base_prefix: str, executable: str) -> str:
+    lines = [f"The Panda2Prusa GUI needs Tk (tkinter), which this Python cannot load: {error}"]
+    command = tk_install_command(os_release) if base_prefix == "/usr" else None
+    if command:
+        lines.append(f"Install it with:\n    {command}")
+    elif base_prefix == "/usr":
+        lines.append("Install your distribution's Tk package for Python (often python3-tk or python3-tkinter).")
+    else:
+        lines.append(f"This Python ({executable}) is not the system one; install Tk for it.")
+    lines.append(_UV_HINT)
+    lines.append("The command line converter (panda2prusa) does not need Tk.")
+    return "\n".join(lines)
+
+
+def no_display_message(error: str) -> str:
+    return (
+        f"The Panda2Prusa GUI cannot open a window: {error}\n"
+        "Tk needs an X11 display. Run it inside a desktop session (on Wayland, through "
+        "XWayland), or use the command line converter: panda2prusa INPUT.3mf OUTPUT.3mf"
+    )
+
+
+def _os_release() -> dict:
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return parse_os_release(f.read())
+        except OSError:
+            continue
+    return {}
+
+
+def main(argv=None) -> int:
+    try:
+        from . import gui
+    except ImportError as exc:
+        if "tk" not in str(exc).lower():
+            raise
+        print(tk_missing_message(str(exc), _os_release(), sys.base_prefix, sys.executable), file=sys.stderr)
+        return 1
+    import tkinter
+
+    try:
+        return gui.main(sys.argv[1:] if argv is None else argv) or 0
+    except tkinter.TclError as exc:
+        if "display" not in str(exc).lower():
+            raise
+        print(no_display_message(str(exc)), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
