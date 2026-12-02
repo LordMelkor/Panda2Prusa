@@ -31,11 +31,8 @@ from tkinter import (
 from tkinter import Radiobutton, ttk
 
 from .convert import (
-    PLATES_BEDS,
-    PLATES_SPLIT,
     PRINTER_AUTO,
     PRINTER_BAMBU,
-    convert_file,
     current_printer,
     describe,
     filament_label,
@@ -44,6 +41,7 @@ from .convert import (
     suggest_extruder_map,
     used_filaments,
 )
+from .gui_core import ConvertRequest, needs_mapping, output_after_input_change, parse_plates, run_conversion
 
 _AUTO_LABEL = "Auto: printer currently selected in PrusaSlicer"
 _BAMBU_LABEL = "Bambu Lab printer as-is (only if PrusaSlicer is not installed)"
@@ -227,10 +225,8 @@ class App:
             self.load_input(path)
 
     def load_input(self, path: str) -> None:
+        self.output_var.set(output_after_input_change(self.output_var.get(), self.input_var.get(), path))
         self.input_var.set(path)
-        base, _ = os.path.splitext(path)
-        if not self.output_var.get():
-            self.output_var.set(base + "_prusa.3mf")
         try:
             project = describe(path)
             plates = project.plate_ids or ["(single)"]
@@ -263,21 +259,18 @@ class App:
         if not inp or not outp:
             messagebox.showwarning("Missing paths", "Choose both an input and an output file.")
             return
-        plates = None
-        pv = self.plate_var.get().strip().lower()
-        if pv and pv != "all":
-            try:
-                plates = [int(p) for p in pv.replace(",", " ").split()]
-            except ValueError:
-                messagebox.showwarning("Bad plate", "Plates must be 'all' or numbers like 1 or 1,2.")
-                return
+        try:
+            plates = parse_plates(self.plate_var.get())
+        except ValueError:
+            messagebox.showwarning("Bad plate", "Plates must be 'all' or numbers like 1 or 1,2.")
+            return
         try:
             project = describe(inp)
         except Exception as exc:
             messagebox.showerror("Cannot read file", str(exc))
             return
         used = used_filaments(project)
-        if len(used) > 1 or used not in ([], [1]):
+        if needs_mapping(used):
             self._ask_mapping(project, used, inp, outp, plates)
         else:
             self._start(inp, outp, plates, None)
@@ -341,65 +334,21 @@ class App:
     def _start(self, inp, outp, plates, extruder_map) -> None:
         if self.running:
             return
-        settings_mode = self.settings_var.get()
-        settings = settings_mode != "none"
-        bambu_settings = settings_mode == "bambu"
-        printer = self._printer_spec()
-        layout = PLATES_BEDS if self.beds_var.get() else PLATES_SPLIT
+        request = ConvertRequest(
+            inp, outp, plates=plates, extruder_map=extruder_map, settings=self.settings_var.get(),
+            printer=self._printer_spec(), beds=self.beds_var.get(), prusa_config_dir=self.prusa_config_dir,
+        )
         self.running = True
         self.convert_button.config(state=DISABLED)
         self._log(f"Converting → {os.path.basename(outp)} …")
         try:
-            threading.Thread(
-                target=self._run,
-                args=(inp, outp, plates, extruder_map, settings, bambu_settings, printer, layout),
-                daemon=True,
-            ).start()
+            threading.Thread(target=self._run, args=(request,), daemon=True).start()
         except Exception:
             self._finished("ERROR:\n" + traceback.format_exc())
 
-    def _run(self, inp, outp, plates, extruder_map, settings, bambu_settings, printer, layout) -> None:
-        try:
-            result = convert_file(
-                inp, outp, plates=plates, extruder_map=extruder_map, settings=settings,
-                bambu_settings=bambu_settings, printer=printer, plate_layout=layout,
-                prusa_config_dir=self.prusa_config_dir,
-            )
-            s = result.stats
-            lines = [
-                f"Done. {s.objects_written} objects, {s.volumes_written} volumes, "
-                f"{s.build_items_written} build items, {s.painted_triangles} painted triangles."
-            ]
-            if len(result.outputs) > 1:
-                lines.append("  Written: " + ", ".join(os.path.basename(p) for p in result.outputs))
-            elif s.beds_used > 1:
-                lines.append(f"  {s.beds_used} plates placed on PrusaSlicer beds 1-{s.beds_used}")
-            if s.extruder_map:
-                lines.append("  Extruders remapped: " + ", ".join(
-                    f"{k}→{v}" for k, v in sorted(s.extruder_map.items())
-                ))
-            if s.settings_written:
-                lines.append(f"  Settings: {result.target_description}")
-                if result.prusa_config:
-                    lines.append(f"  {result.prusa_config}")
-                lines.append(f"  Printer profile: {s.printer_name} ({s.extruders} extruders)")
-                lines.append(f"  Print profile:   {s.print_name}")
-                for i, name in enumerate(s.filament_names, start=1):
-                    lines.append(f"  Extruder {i}: {name}")
-                if s.custom_gcodes_written:
-                    lines.append(f"  Colour changes/pauses carried over: {s.custom_gcodes_written}")
-                if s.layer_ranges_written:
-                    lines.append(f"  Layer height ranges carried over: {s.layer_ranges_written}")
-                if s.text_volumes:
-                    lines.append(f"  Editable text parts: {s.text_volumes}")
-            else:
-                lines.append(f"  Settings not converted ({result.target_description})")
-            for w in s.warnings:
-                lines.append(f"  note: {w}")
-            self.master.after(0, lambda: self._finished("\n".join(lines)))
-        except Exception:
-            err = traceback.format_exc()
-            self.master.after(0, lambda: self._finished("ERROR:\n" + err))
+    def _run(self, request: ConvertRequest) -> None:
+        outcome = run_conversion(request)
+        self.master.after(0, lambda: self._finished("\n".join(outcome.lines)))
 
     def _finished(self, message: str) -> None:
         self._log(message)

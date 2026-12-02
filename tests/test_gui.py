@@ -88,6 +88,20 @@ def test_gui_opens_with_an_input_file(tk_root, tmp_path):
     assert "Loaded: Model.3MF" in log, log
 
 
+def test_loading_another_file_moves_the_default_output(tk_root, tmp_path):
+    first = make_project(tmp_path / "first.3mf", [(1, 1, 1, 100.0, 100.0)])
+    second = make_project(tmp_path / "second.3mf", [(1, 1, 1, 100.0, 100.0)])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win, first)
+        app.load_input(second)
+        output = app.output_var.get()
+    finally:
+        win.destroy()
+    assert output == str(tmp_path / "second_prusa.3mf")
+
+
 def test_gui_recovers_when_the_worker_cannot_start(tk_root, tmp_path, monkeypatch):
     inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 100.0, 100.0)])
     win = tkinter.Toplevel(tk_root)
