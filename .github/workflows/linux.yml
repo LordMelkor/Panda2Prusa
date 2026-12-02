@@ -1,0 +1,32 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          python -m pip install --upgrade pip
+          python -m pip install . pytest
+      - name: Tests (GUI under Xvfb)
+        run: xvfb-run -a python -m pytest -q -rs
+      - name: Entry points
+        run: |
+          panda2prusa --help > /dev/null
+          if panda2prusa-gui 2> gui.err; then exit 1; fi
+          grep -q "X11 display" gui.err
