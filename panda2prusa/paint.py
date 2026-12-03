@@ -20,85 +20,59 @@ class PaintError(ValueError):
     pass
 
 
-def _bits_of(code: str) -> list[int]:
-    bits: list[int] = []
-    for ch in reversed(code):
-        try:
-            n = int(ch, 16)
-        except ValueError:
-            raise PaintError(f"non-hex character {ch!r} in paint string")
-        bits.extend((n >> i) & 1 for i in range(4))
-    return bits
-
-
-def _string_of(bits: list[int]) -> str:
-    while len(bits) % 4:
-        bits.append(0)
-    chars = []
-    for i in range(0, len(bits), 4):
-        nibble = bits[i] | bits[i + 1] << 1 | bits[i + 2] << 2 | bits[i + 3] << 3
-        chars.append("0123456789ABCDEF"[nibble])
-    return "".join(reversed(chars))
-
-
-def _transform(code: str, map_fn) -> str:
-    bits = _bits_of(code)
-    out: list[int] = []
-    pos = 0
-
-    def take(k: int) -> int:
-        nonlocal pos
-        if pos + k > len(bits):
+def _walk(code, mapping, states):
+    # A node header occupies exactly one nibble: split count in the low
+    # two bits, state or side in the high two. Extended leaves use one more.
+    digits = "0123456789ABCDEF"
+    out = []
+    pending = 1
+    pos = len(code)
+    while pending:
+        pos -= 1
+        if pos < 0:
             raise PaintError("truncated paint bitstream")
-        v = sum(bits[pos + i] << i for i in range(k))
-        pos += k
-        return v
-
-    def emit(v: int, k: int) -> None:
-        out.extend((v >> i) & 1 for i in range(k))
-
-    def node() -> None:
-        split = take(2)
-        emit(split, 2)
-        if split == 0:
-            s = take(2)
-            if s == 0b11:
-                s = take(4) + 3
-            s = map_fn(s)
-            if s < 0 or s > 18:
-                raise PaintError(f"state {s} out of range for TriangleSelector encoding")
-            if s <= 2:
-                emit(s, 2)
+        try:
+            header = int(code[pos], 16)
+        except ValueError as exc:
+            raise PaintError("non-hex character in paint string") from exc
+        split = header & 3
+        if split:
+            pending += split  # consume this node and add split + 1 children
+            if mapping is not None:
+                out.append(digits[header])
+            continue
+        pending -= 1
+        state = header >> 2
+        if state == 3:
+            pos -= 1
+            if pos < 0:
+                raise PaintError("truncated paint bitstream")
+            try:
+                state += int(code[pos], 16)
+            except ValueError as exc:
+                raise PaintError("non-hex character in paint string") from exc
+        if states is not None:
+            states.add(state)
+        if mapping is not None:
+            state = mapping.get(state, state)
+            if not 0 <= state <= 18:
+                raise PaintError(f"state {state} out of range for TriangleSelector encoding")
+            if state < 3:
+                out.append(digits[state << 2])
             else:
-                emit(0b11, 2)
-                emit(s - 3, 4)
-        else:
-            emit(take(2), 2)  # special side index
-            for _ in range(split + 1):
-                node()
-
-    node()
-    if any(bits[pos:]) and len(bits) - pos >= 4:
+                out.extend(("C", digits[state - 3]))
+    if code[:pos].strip("0"):
         raise PaintError("leftover data bits after root node")
-    return _string_of(out)
+    return "".join(reversed(out))
 
 
 def transform_states(code: str, mapping: dict[int, int]) -> str:
-    """Rewrite every leaf state through ``mapping`` (states absent stay unchanged).
-
-    With an identity mapping this round-trips byte-for-byte (modulo zero padding,
-    which producers already emit as zeros).
-    """
-    return _transform(code, lambda s: mapping.get(s, s))
+    """Rewrite every leaf state through mapping; keep unassigned states."""
+    return _walk(code, mapping, None)
 
 
 def used_states(code: str) -> set[int]:
     """Return the set of leaf states referenced by one paint string."""
-    states: set[int] = set()
-
-    def spy(s: int) -> int:
-        states.add(s)
-        return s
-
-    _transform(code, spy)
+    states = set()
+    _walk(code, None, states)
     return states

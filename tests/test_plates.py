@@ -9,8 +9,9 @@ import re
 import zipfile
 
 import pytest
+from lxml import etree as ET
 
-from panda2prusa.convert import PLATES_BEDS, convert_file
+from panda2prusa.convert import PLATES_BEDS, PLATES_SPLIT, convert_file
 from panda2prusa.reader import plate_origin, read_bambu_3mf
 
 BED = 256.0
@@ -142,27 +143,27 @@ def test_single_plate_selection_is_moved_to_bed_origin(two_plates, tmp_path, xl_
 
 def test_all_plates_go_onto_successive_prusa_beds(two_plates, tmp_path, xl_printer_ini):
     out = tmp_path / "all.3mf"
-    r = convert_file(two_plates, str(out), printer=xl_printer_ini, plate_layout=PLATES_BEDS)
+    r = convert_file(two_plates, str(out), printer=xl_printer_ini)
     assert r.stats.build_items_written == 3 and r.stats.beds_used == 2
     items = dict((oid, (x, y)) for oid, x, y in _items(out))
     assert items["1"] == (pytest.approx(100.0), pytest.approx(100.0))
-    # plate 2 sits on PrusaSlicer bed 2: 1.2 x the *target* bed width (360) to the right
-    assert items["2"] == (pytest.approx(50.0 + 360 * 1.2), pytest.approx(60.0))
-    assert items["3"] == (pytest.approx(150.0 + 360 * 1.2), pytest.approx(60.0))
-    assert any("beds 1-2" in w for w in r.stats.warnings)
+    # PrusaSlicer 2.9.7 leaves a 100 mm gap on an XL.
+    assert items["2"] == (pytest.approx(50.0 + 460), pytest.approx(60.0))
+    assert items["3"] == (pytest.approx(150.0 + 460), pytest.approx(60.0))
+    assert r.outputs == [str(out)]
 
 
 def test_bambu_printer_mode_uses_bambu_bed_width(two_plates, tmp_path):
     out = tmp_path / "all_bambu.3mf"
     convert_file(two_plates, str(out), printer="bambu", plate_layout=PLATES_BEDS)
     items = dict((oid, (x, y)) for oid, x, y in _items(out))
-    assert items["2"] == (pytest.approx(50.0 + STRIDE), pytest.approx(60.0))
+    assert items["2"] == (pytest.approx(50.0 + 356), pytest.approx(60.0))
 
 
-def test_default_writes_one_file_per_plate(two_plates, tmp_path, xl_printer_ini):
+def test_split_writes_one_file_per_plate(two_plates, tmp_path, xl_printer_ini):
     out = tmp_path / "sub" / "clicker.3mf"
     os.makedirs(out.parent)
-    r = convert_file(two_plates, str(out), printer=xl_printer_ini)
+    r = convert_file(two_plates, str(out), printer=xl_printer_ini, plate_layout=PLATES_SPLIT)
     assert [os.path.basename(p) for p in r.outputs] == ["clicker_plate1.3mf", "clicker_plate2.3mf"]
     assert all(os.path.exists(p) for p in r.outputs)
     assert r.stats.build_items_written == 3  # aggregated over both files
@@ -313,21 +314,37 @@ def test_each_bed_gets_its_own_wipe_tower(tmp_path):
 def test_modifiers_do_not_move_a_plate(tmp_path):
     """Only printed parts must lie on the bed: a modifier reaching past the bed edge
     does not move the plate (it would push the part itself off the bed)."""
-    from lxml import etree
-
-    from panda2prusa.writer import _MergedObject, _Volume, _xy_bounds
-
-    core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-    obj = etree.fromstring(f'<object xmlns="{core}">{_cube()}</object>')  # the part: 10 mm
-    vertices, triangles = obj[0]
-    modifier = etree.fromstring(f'<object xmlns="{core}">{_cube(250.0)}</object>')[0]
-    vertices.extend(modifier[0])
-    for t in modifier[1]:
-        for k in ("v1", "v2", "v3"):
-            t.set(k, str(int(t.get(k)) + 8))
-        triangles.append(t)
-    mo = _MergedObject(obj, [_Volume(0, 11, "1"), _Volume(12, 23, "1", volume_type="ParameterModifier")])
-    assert _xy_bounds(mo, "1 0 0 0 1 0 0 0 1 10 10 0") == (10.0, 10.0, 20.0, 20.0)
+    source = make_project(tmp_path / "base.3mf", [(1, 1, 1, 10, 10)])
+    project = tmp_path / "with-modifier.3mf"
+    with zipfile.ZipFile(source) as original, zipfile.ZipFile(project, "w") as archive:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == "3D/3dmodel.model":
+                root = ET.fromstring(data)
+                obj = root.find(".//{*}object")
+                mesh = obj[0]
+                core = ET.QName(mesh).namespace
+                # An unreferenced vertex is also outside the bed.
+                ET.SubElement(mesh[0], f"{{{core}}}vertex", x="400", y="400", z="0")
+                obj.remove(mesh)
+                for oid, geometry in (("2", mesh), ("3", ET.fromstring(_cube(250)))):
+                    leaf = ET.SubElement(obj.getparent(), f"{{{core}}}object", id=oid, type="model")
+                    leaf.append(geometry)
+                comps = ET.SubElement(obj, f"{{{core}}}components")
+                for oid in ("2", "3"):
+                    ET.SubElement(comps, f"{{{core}}}component", objectid=oid)
+                data = ET.tostring(root)
+            elif name == "Metadata/model_settings.config":
+                root = ET.fromstring(data)
+                obj = root.find("object")
+                obj.find("part").set("id", "2")
+                ET.SubElement(obj, "part", id="3", subtype="modifier_part")
+                data = ET.tostring(root)
+            archive.writestr(name, data)
+    out = tmp_path / "out.3mf"
+    result = convert_file(str(project), str(out), printer=_printer_ini(tmp_path, 100, 100))
+    assert result.stats.volumes_written == 2
+    assert _items(out) == [("1", 10, 10)]
 
 
 def test_round_bed_is_reported(tmp_path):
@@ -400,7 +417,7 @@ def test_a_failed_write_leaves_an_existing_output_untouched(tmp_path, monkeypatc
     out = tmp_path / "out.3mf"
     out.write_bytes(b"previous result")
 
-    def fail(_project):
+    def fail(_project, _plate):
         raise OSError("disk full")
 
     monkeypatch.setattr(writer, "_pick_thumbnail", fail)  # called while the archive is assembled
@@ -434,3 +451,43 @@ def test_extruder_numbers_out_of_range_are_refused(tmp_path, extruder):
     src = make_project(tmp_path / "p.3mf", [(1, 1, 1, 30.0, 40.0)])
     with pytest.raises(ValueError, match="extruder numbers must be 1 to 99"):
         convert_file(src, str(tmp_path / "out.3mf"), printer="bambu", extruder_map={1: extruder})
+
+
+def test_four_beds_preserve_events_towers_and_preview(tmp_path):
+    from panda2prusa.writer import CUSTOM_GCODE_FILE, WIPE_TOWER_FILE
+
+    src = make_project(tmp_path / "four.3mf", [(i, i, 1, 40, 50) for i in range(1, 5)],
+                       wipe_tower_x=["10", "20", "30", "40"])
+    with zipfile.ZipFile(src, "a") as archive:
+        events = "".join(f'<plate><plate_info id="{i}"/><mode value="SingleExtruder"/>'
+                         f'<layer top_z="{i}" type="1" extra="pause &amp; resume"/></plate>' for i in (2, 4))
+        archive.writestr("Metadata/custom_gcode_per_layer.xml", f"<custom_gcodes>{events}</custom_gcodes>")
+        for i in range(1, 5):
+            archive.writestr(f"Metadata/plate_{i}.png", bytes([i]))
+
+    for plates, bed_ids, preview in [(None, [1, 3], 1), ([2, 4], [0, 1], 2)]:
+        out = tmp_path / "converted.3mf"
+        result = convert_file(src, str(out), printer="bambu", plates=plates)
+        assert result.outputs == [str(out)] and result.stats.custom_gcodes_written == 2
+        if not plates:
+            assert [(x, y) for _, x, y in _items(out)] == [(40, 50), (396, 50), (40, 406), (396, 406)]
+        with zipfile.ZipFile(out) as archive:
+            # Prusa metadata uses sibling top-level elements for beds.
+            def blocks(name):
+                data = archive.read(name).split(b"?>", 1)[1]
+                return ET.fromstring(b"<beds>" + data + b"</beds>")
+            gcodes = blocks(CUSTOM_GCODE_FILE)
+            assert [int(block.get("bed_idx")) for block in gcodes] == bed_ids
+            assert [block.find("code").get("print_z") for block in gcodes] == ["2", "4"]
+            assert all(block.find("code").get("extra") == "pause & resume" for block in gcodes)
+            towers = blocks(WIPE_TOWER_FILE)
+            assert [int(block.get("bed_idx")) for block in towers] == list(range(len(plates or range(4))))
+            assert archive.read("Metadata/thumbnail.png") == bytes([preview])
+
+
+def test_more_than_nine_beds_are_refused_unless_split(tmp_path):
+    src = make_project(tmp_path / "ten.3mf", [(i, i, 1, 40, 50) for i in range(1, 11)])
+    with pytest.raises(ValueError, match="nine beds"):
+        convert_file(src, str(tmp_path / "out.3mf"), printer="bambu")
+    split = convert_file(src, str(tmp_path / "out.3mf"), printer="bambu", plate_layout=PLATES_SPLIT)
+    assert len(split.outputs) == 10

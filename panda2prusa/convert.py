@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from . import ns
 from .bambu_config import BambuConfig
-from .paint import used_states, PaintError
+from .progress import ProgressCallback, Reporter
 from .prusa_config import PrusaConfig, PrusaInstall
 from .reader import read_bambu_3mf, BambuProject
 from .translate import MODE_BAMBU, MODE_REFERENCE, SETTINGS_BAMBU, SETTINGS_PRESETS, TargetPresets
@@ -48,15 +48,9 @@ def used_filaments(project: BambuProject) -> List[int]:
                     pass
     codes: set = set()
     for tree in [project.root_tree, *project.object_trees.values()]:
-        for tri in tree.getroot().iter(ns.q(ns.CORE, "triangle")):
-            code = tri.get("paint_color")
-            if code:
-                codes.add(code)
-    for code in codes:
-        try:
-            used |= used_states(code)
-        except PaintError:
-            pass
+        for mesh in tree.getroot().iter(ns.q(ns.CORE, "mesh")):
+            codes.update(project.mesh_paint(mesh).bambu)
+    used.update(project.paint_slots(codes))
     used.discard(0)
     if not used and (project.build_items or codes):
         used.add(1)  # something is printed and it defaults to filament 1
@@ -273,11 +267,15 @@ def convert_file(
     use_base_presets: bool = True,
     keep_tool_colours: bool = False,
     prusa_config_dir: Optional[str] = None,
-    plate_layout: str = PLATES_SPLIT,
+    plate_layout: str = PLATES_BEDS,
     bambu_settings: bool = False,
+    project: Optional[BambuProject] = None,
+    progress: Optional[ProgressCallback] = None,
 ) -> ConversionResult:
     """Convert a Bambu/Orca .3mf at ``input_path`` to a Prusa .3mf at ``output_path``.
 
+    ``project`` reuses a previously inspected snapshot of the same input.
+    ``progress`` receives throttled phase and completion updates.
     ``plates`` optionally restricts output to the given 1-based plate numbers.
     ``extruder_map`` explicitly maps Bambu filament slots to Prusa extruders
     (``{}`` keeps the original numbering); when None and ``compact_extruders`` is
@@ -287,10 +285,17 @@ def convert_file(
     presets selected in PrusaSlicer (see ``resolve_target``);
     ``printer`` selects the PrusaSlicer printer profile.
     When several plates are converted, ``plate_layout`` decides between one file per
-    plate (``output_plateN.3mf``, the default) and one file with each plate on its own
-    PrusaSlicer bed (``"beds"``, PrusaSlicer 2.9+).
+    plate (``output_plateN.3mf``, opt-in) and the default, one PrusaSlicer 2.9+ project.
     """
-    project = read_bambu_3mf(input_path)
+    if plate_layout not in (PLATES_BEDS, PLATES_SPLIT):
+        raise ValueError(f"Unknown plate layout: {plate_layout!r}")
+    report = Reporter(progress)
+    if project is None:
+        report("read", 0, "Reading archive…")
+        project = read_bambu_3mf(input_path, report.span(0, 0.20))
+    elif os.path.abspath(project.source_path) != os.path.abspath(input_path):
+        raise ValueError("Inspected project does not match the input path")
+    report("presets", 0.20, "Resolving filament slots and printer settings…")
 
     target: Optional[TargetPresets] = None
     if settings:
@@ -312,11 +317,13 @@ def convert_file(
         )
 
     wanted = [p for p in (plates or project.plate_ids) if p in project.plate_ids] or [None]
-    split = plate_layout != PLATES_BEDS and len(wanted) > 1
+    split = plate_layout == PLATES_SPLIT and len(wanted) > 1
     jobs = [([p], _plate_path(output_path, p)) for p in wanted] if split else [(plates, output_path)]
     stats: Optional[WriteStats] = None
     outputs: List[str] = []
-    for job_plates, path in jobs:
+    for i, (job_plates, path) in enumerate(jobs):
+        start = 0.25 + 0.75 * i / len(jobs)
+        end = 0.25 + 0.75 * (i + 1) / len(jobs)
         st = write_prusa_3mf(
             project,
             path,
@@ -325,6 +332,7 @@ def convert_file(
             compact_extruders=compact_extruders,
             target=target,
             translate_settings=settings,
+            report=report.span(start, end) if progress else None,
         )
         outputs.append(path)
         if stats is None:
@@ -344,6 +352,7 @@ def convert_file(
     for note in target.notes if target else []:
         if note not in stats.warnings:
             stats.warnings.append(note)
+    report("done", 1, "Done")
     return ConversionResult(
         input_path=input_path,
         output_path=output_path,
@@ -361,9 +370,9 @@ def _plate_path(output_path: str, plate) -> str:
     return f"{base}_plate{plate}{ext or '.3mf'}"
 
 
-def describe(input_path: str) -> BambuProject:
+def describe(input_path: str, progress: Optional[ProgressCallback] = None) -> BambuProject:
     """Read a project for inspection (used by --info and interactive prompts)."""
-    return read_bambu_3mf(input_path)
+    return read_bambu_3mf(input_path, Reporter(progress))
 
 
 def locate_prusaslicer(prusa_config_dir: Optional[str] = None):

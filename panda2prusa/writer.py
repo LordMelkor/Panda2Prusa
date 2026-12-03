@@ -22,7 +22,9 @@ ranges and variable layer height profiles, and the wipe tower position.
 
 from __future__ import annotations
 
+import math
 import io
+from contextlib import contextmanager
 import os
 import tempfile
 import zipfile
@@ -33,8 +35,8 @@ from xml.sax.saxutils import quoteattr
 import lxml.etree as ET
 
 from . import ns
-from .paint import transform_states, used_states, PaintError
-from .reader import BambuProject, Part, PLATE_GAP, ROOT_MODEL
+from .paint import transform_states, PaintError
+from .reader import BambuProject, Part, ROOT_MODEL
 from .transform import Transform
 from .translate import (
     TargetPresets,
@@ -111,11 +113,41 @@ class _Volume:
 
 
 @dataclass
+class _MeshLeaf:
+    mesh: object
+    transform: Transform
+    part: Optional[Part]
+    object_id: str
+    name: str
+
+    def volume(self, first, last, mapping):
+        part = self.part
+        extruder = part.extruder if part else None
+        if extruder and mapping:
+            try:
+                slot = int(extruder)
+                extruder = str(mapping.get(slot, slot))
+            except ValueError:
+                pass
+        return _Volume(
+            firstid=first, lastid=last, leaf_oid=self.object_id,
+            name=(part.name if part else "") or self.name,
+            extruder=extruder, volume_type=part.volume_type if part else "ModelPart",
+            settings=part.settings if part else {}, text=part.text if part else None,
+            transform=self.transform,
+        )
+
+
+@dataclass
 class _MergedObject:
-    element: object
+    name: str
+    leaves: List[_MeshLeaf] = field(default_factory=list)
     volumes: list = field(default_factory=list)
     painted: int = 0
     paint_kinds: set = field(default_factory=set)
+    points: list = field(default_factory=list)  # referenced vertices of printable volumes
+    vertices: bytes = b""
+    triangles: bytes = b""
 
 
 def _key(path: str, objectid: str) -> tuple:
@@ -178,178 +210,167 @@ def _fmt(v: float) -> str:
     return repr(v)
 
 
-def _merge_object(root_key, objs, src_path, parts: list) -> Optional[_MergedObject]:
-    """Merge a build object's component tree into a single-mesh <object> element."""
-    leaves = _flatten_leaves(root_key, objs, src_path)
+def _prepare_object(key, objs, paths, parts):
+    leaves = _flatten_leaves(key, objs, paths)
     if not leaves:
         return None
-
-    # Match Bambu parts (name/extruder/type/settings) to leaves: by id when possible, else by order.
-    part_by_id = {p.id: p for p in parts}
-
-    def part_for(leaf_idx: int, leaf_oid: str) -> Optional[Part]:
-        if leaf_oid in part_by_id:
-            return part_by_id[leaf_oid]
-        if len(parts) == len(leaves):
-            return parts[leaf_idx]
-        return None
-
-    out_obj = ET.Element(ns.q(ns.CORE, "object"))
-    out_obj.set("type", "model")
-    src_root = objs[root_key]
-    if src_root.get("name"):
-        out_obj.set("name", src_root.get("name"))
-    mesh = ET.SubElement(out_obj, ns.q(ns.CORE, "mesh"))
-    out_verts = ET.SubElement(mesh, ns.q(ns.CORE, "vertices"))
-    out_tris = ET.SubElement(mesh, ns.q(ns.CORE, "triangles"))
-
-    merged = _MergedObject(element=out_obj)
-    vbase = 0
-    tri_count = 0
-    for leaf_idx, (leaf_key, xf) in enumerate(leaves):
+    model = _MergedObject(objs[key].get("name", ""))
+    by_id = {part.id: part for part in parts}
+    for index, (leaf_key, transform) in enumerate(leaves):
         leaf = objs[leaf_key]
-        lmesh = leaf.find(ns.q(ns.CORE, "mesh"))
-        verts = lmesh.find(ns.q(ns.CORE, "vertices"))
-        tris = lmesh.find(ns.q(ns.CORE, "triangles"))
-        identity = xf.is_identity(tol=1e-9)
-        flip = xf.det3() < 0  # reflection: reverse winding to keep outward normals
-
-        nverts = 0
-        if verts is not None:
-            for v in verts.findall(ns.q(ns.CORE, "vertex")):
-                nv = ET.SubElement(out_verts, ns.q(ns.CORE, "vertex"))
-                if identity:
-                    nv.set("x", v.get("x", "0"))
-                    nv.set("y", v.get("y", "0"))
-                    nv.set("z", v.get("z", "0"))
-                else:
-                    x, y, z = xf.apply_point(
-                        float(v.get("x", "0")), float(v.get("y", "0")), float(v.get("z", "0"))
-                    )
-                    nv.set("x", _fmt(x))
-                    nv.set("y", _fmt(y))
-                    nv.set("z", _fmt(z))
-                nverts += 1
-
-        firstid = tri_count
-        if tris is not None:
-            for t in tris.findall(ns.q(ns.CORE, "triangle")):
-                nt = ET.SubElement(out_tris, ns.q(ns.CORE, "triangle"))
-                v1, v2, v3 = t.get("v1"), t.get("v2"), t.get("v3")
-                if flip:
-                    v1, v2 = v2, v1
-                nt.set("v1", str(int(v1) + vbase))
-                nt.set("v2", str(int(v2) + vbase))
-                nt.set("v3", str(int(v3) + vbase))
-                for attr, val in t.attrib.items():
-                    if attr in ("v1", "v2", "v3") or attr in _DROP_ATTRS:
-                        continue
-                    if attr.startswith("{" + ns.BAMBU + "}"):
-                        continue
-                    paint = _PAINT_ATTRS.get(attr)
-                    if paint is not None:
-                        if val:
-                            nt.set(paint[0], val)
-                            merged.paint_kinds.add(attr)
-                            if attr == "paint_color":
-                                merged.painted += 1
-                    else:
-                        nt.set(attr, val)
-                tri_count += 1
-        vbase += nverts
-
-        if tri_count > firstid:
-            part = part_for(leaf_idx, leaf_key[1])
-            merged.volumes.append(
-                _Volume(
-                    firstid=firstid,
-                    lastid=tri_count - 1,
-                    leaf_oid=leaf_key[1],
-                    name=(part.name if part else "") or leaf.get("name", ""),
-                    extruder=part.extruder if part else None,
-                    volume_type=part.volume_type if part else "ModelPart",
-                    settings=dict(part.settings) if part else {},
-                    text=dict(part.text) if part and part.text else None,
-                    transform=xf,
-                )
-            )
-    return merged
+        part = by_id.get(leaf_key[1])
+        if part is None and len(parts) == len(leaves):
+            part = parts[index]
+        mesh = leaf.find(ns.q(ns.CORE, "mesh"))
+        model.leaves.append(_MeshLeaf(mesh, transform, part, leaf_key[1], leaf.get("name", "")))
+    return model
 
 
-def _paint_attr():
-    return ns.q(ns.SLIC3RPE, "mmu_segmentation")
+def _used_slots(project, merged):
+    slots, codes = set(), set()
+    for key, model in merged.items():
+        obj = project.settings_objects.get(key[1])
+        assignments = [obj.extruder] if obj else []
+        for leaf in model.leaves:
+            paint = project.mesh_paint(leaf.mesh)
+            codes.update(paint.bambu)
+            codes.update(paint.prusa)
+            if leaf.part and leaf.mesh.find(".//" + ns.q(ns.CORE, "triangle")) is not None:
+                assignments.append(leaf.part.extruder)
+        for slot in assignments:
+            if slot:
+                try:
+                    slots.add(int(slot))
+                except ValueError:
+                    pass
+    slots.update(project.paint_slots(codes))
+    slots.discard(0)
+    return sorted(slots or ({1} if merged else set())), codes
 
 
-def _used_slots(project: BambuProject, merged: dict) -> set:
-    """Bambu filament slots referenced by the objects being written."""
-    used: set = set()
-    paint_strings: set = set()
-    for key, mo in merged.items():
-        so = project.settings_objects.get(key[1])
-        if so and so.extruder:
+def _remapped_paint(codes, mapping):
+    colors = {}
+    if mapping:
+        for code in codes:
             try:
-                used.add(int(so.extruder))
-            except ValueError:
-                pass
-        for vol in mo.volumes:
-            if vol.extruder:
-                try:
-                    used.add(int(vol.extruder))
-                except ValueError:
-                    pass
-        for tri in mo.element.iter(ns.q(ns.CORE, "triangle")):
-            code = tri.get(_paint_attr())
-            if code:
-                paint_strings.add(code)
-    for code in paint_strings:
-        try:
-            used |= used_states(code) - {0}
-        except PaintError:
-            pass
-    used.discard(0)
-    if not used and merged:
-        used.add(1)  # everything prints with filament 1 by default
-    return used
+                colors[code] = transform_states(code, mapping)
+            except PaintError:
+                pass  # preserve paint we cannot decode
+    return colors
 
 
-def _compute_extruder_map(project: BambuProject, merged: dict) -> Optional[dict]:
-    """Map the filaments actually used to sequential extruders 1..K.
-
-    Bambu AMS slots are sparse (a two-color print may use filaments 1 and 3); Prusa
-    profiles only have extruders 1..N, so anything past the physical tool count is
-    silently unprintable. Compacting {1, 3} -> {1: 1, 3: 2} makes a K-color model
-    land on the first K tools. Returns None when already sequential.
-    """
-    used = _used_slots(project, merged)
-    if not used:
-        return None
-    mapping = {old: i for i, old in enumerate(sorted(used), start=1)}
-    if all(old == new for old, new in mapping.items()):
-        return None
-    return mapping
-
-
-def _apply_extruder_map(merged: dict, mapping: dict) -> None:
-    """Rewrite volume extruders and paint bitstreams through the mapping."""
-    recoded: dict = {}
-    attr = _paint_attr()
-    for mo in merged.values():
-        for vol in mo.volumes:
-            if vol.extruder:
-                try:
-                    vol.extruder = str(mapping.get(int(vol.extruder), int(vol.extruder)))
-                except ValueError:
-                    pass
-        for tri in mo.element.iter(ns.q(ns.CORE, "triangle")):
-            code = tri.get(attr)
-            if not code:
+def _extended_triangle(source, a, b, c, model, colors):
+    # Let the XML serializer handle arbitrary extension namespaces and quoting.
+    tri = ET.Element("triangle", v1=str(a), v2=str(b), v3=str(c), nsmap={"slic3rpe": ns.SLIC3RPE})
+    for attr, value in source.attrib.items():
+        if attr in ("v1", "v2", "v3") or attr in _DROP_ATTRS or attr.startswith("{" + ns.BAMBU + "}"):
+            continue
+        if attr in _PAINT_ATTRS:
+            if not value:
                 continue
-            if code not in recoded:
-                try:
-                    recoded[code] = transform_states(code, mapping)
-                except PaintError:
-                    recoded[code] = code  # leave unreadable paint untouched
-            tri.set(attr, recoded[code])
+            model.paint_kinds.add(attr)
+            if attr == "paint_color":
+                model.painted += 1
+            attr = _PAINT_ATTRS[attr][0]
+        if attr == _PAINT_ATTRS["paint_color"][0]:
+            value = colors.get(value, value)
+        tri.set(attr, value)
+    return ET.tostring(tri, encoding="utf-8")
+
+
+def _mesh_elements(mesh, container, tag, update):
+    parent = mesh.find(ns.q(ns.CORE, container))
+    if parent is None:
+        return
+    elements = parent.iterchildren(ns.q(ns.CORE, tag))
+    if update is None:
+        yield from elements
+        return
+    count = len(parent)
+    for index, element in enumerate(elements):
+        if index % 8192 == 0:
+            update(index / count)
+        yield element
+
+
+def _encode_vertices(vertices, leaf, printable, update):
+    xf = leaf.transform
+    identity = xf.is_identity(tol=1e-9)
+    points = []
+    nverts = 0
+    for v in _mesh_elements(leaf.mesh, "vertices", "vertex", update):
+        x, y, z = v.get("x", "0"), v.get("y", "0"), v.get("z", "0")
+        if not identity or printable:
+            point = float(x), float(y), float(z)
+            if not identity:
+                point = xf.apply_point(*point)
+                x, y, z = map(_fmt, point)
+            if printable:
+                points.append(point)
+        if identity:
+            vertex = f'<vertex x={quoteattr(x)} y={quoteattr(y)} z={quoteattr(z)}/>'
+        else:  # _fmt produced plain numbers
+            vertex = f'<vertex x="{x}" y="{y}" z="{z}"/>'
+        vertices.write(vertex.encode())
+        nverts += 1
+
+    return nverts, points
+
+
+def _encode_triangles(triangles, leaf, model, vbase, colors, paint_attrs, printable, update):
+    flip = leaf.transform.det3() < 0
+    referenced = set()
+    count = 0
+    for t in _mesh_elements(leaf.mesh, "triangles", "triangle", update):
+        a, b, c = int(t.get("v1")), int(t.get("v2")), int(t.get("v3"))
+        if printable:
+            referenced.update((a, b, c))
+        if flip:
+            a, b = b, a
+        a, b, c = a + vbase, b + vbase, c + vbase
+        color = t.get("paint_color")
+        if len(t.attrib) == 3:
+            suffix = b"/>"
+        elif len(t.attrib) == 4 and color:
+            if color not in paint_attrs:
+                value = quoteattr(colors.get(color, color))
+                paint_attrs[color] = f" slic3rpe:mmu_segmentation={value}/>".encode()
+            suffix = paint_attrs[color]
+            model.painted += 1
+            model.paint_kinds.add("paint_color")
+        else:
+            triangles.write(_extended_triangle(t, a, b, c, model, colors))
+            count += 1
+            continue
+        triangles.write(f'<triangle v1="{a}" v2="{b}" v3="{c}"'.encode() + suffix)
+        count += 1
+    return count, referenced
+
+
+def _encode_mesh(model, mapping, colors, measure, update=None):
+    vertices, triangles = io.BytesIO(), io.BytesIO()
+    vbase = first = 0
+    paint_attrs = {}
+    for index, leaf in enumerate(model.leaves):
+        vertex_update = triangle_update = None
+        if update:
+            def vertex_update(fraction):
+                update((index + 0.4 * fraction) / len(model.leaves))
+
+            def triangle_update(fraction):
+                update((index + 0.4 + 0.6 * fraction) / len(model.leaves))
+
+        printable = measure and (not leaf.part or leaf.part.volume_type == "ModelPart")
+        nverts, points = _encode_vertices(vertices, leaf, printable, vertex_update)
+        count, referenced = _encode_triangles(
+            triangles, leaf, model, vbase, colors, paint_attrs, printable, triangle_update
+        )
+        vbase += nverts
+        if count:
+            model.points.extend(points[i] for i in referenced)
+            model.volumes.append(leaf.volume(first, first + count - 1, mapping))
+            first += count
+    model.vertices, model.triangles = vertices.getvalue(), triangles.getvalue()
 
 
 def write_prusa_3mf(
@@ -360,6 +381,7 @@ def write_prusa_3mf(
     compact_extruders: bool = True,
     target: Optional[TargetPresets] = None,
     translate_settings: bool = True,
+    report=None,
 ) -> WriteStats:
     """Write ``project`` as a PrusaSlicer 3mf.
 
@@ -386,25 +408,27 @@ def write_prusa_3mf(
         if key in merged or key not in objs:
             continue
         so = project.settings_objects.get(bi.objectid)
-        mo = _merge_object(key, objs, src_path, so.parts if so else [])
+        mo = _prepare_object(key, objs, src_path, so.parts if so else [])
         if mo is not None:
             merged[key] = mo
             id_map[key] = str(len(id_map) + 1)
 
     # Renumber filament slots: an explicit map wins; otherwise compact sparse
     # slots so a K-color model lands on extruders 1..K.
-    used_slots = sorted(_used_slots(project, merged))
+    used_slots, codes = _used_slots(project, merged)
     if extruder_map is not None:
         extruder_map = {
             int(k): int(v) for k, v in extruder_map.items() if int(k) != int(v)
         } or None
     elif compact_extruders:
-        extruder_map = _compute_extruder_map(project, merged)
-    if extruder_map:
-        _apply_extruder_map(merged, extruder_map)
+        if any(slot != i for i, slot in enumerate(used_slots, 1)):
+            extruder_map = {slot: i for i, slot in enumerate(used_slots, 1)}
+    colors = _remapped_paint(codes, extruder_map)
     full_map = {s: (extruder_map or {}).get(s, s) for s in used_slots}
 
     # Translate the project settings.
+    if report:
+        report("settings", 0.05, "Translating settings…")
     translation: Optional[Translation] = None
     if translate_settings and project.has_settings:
         plate_index = 0
@@ -419,46 +443,37 @@ def write_prusa_3mf(
     elif translate_settings:
         warnings.append("No Metadata/project_settings.config in the source; settings were not converted.")
 
-    # Build the output model tree.
-    nsmap = {None: ns.CORE, "slic3rpe": ns.SLIC3RPE}
-    model = ET.Element(ns.q(ns.CORE, "model"), nsmap=nsmap)
-    model.set("unit", "millimeter")
-    model.set("{http://www.w3.org/XML/1998/namespace}lang", "en-US")
-
-    paint_kinds: set = set()
-    for mo in merged.values():
-        paint_kinds |= mo.paint_kinds
-    _add_metadata(model, project, paint_kinds)
-
-    resources = ET.SubElement(model, ns.q(ns.CORE, "resources"))
-    painted_total = 0
-    volumes_total = 0
-    text_total = 0
-    for key, mo in merged.items():
-        mo.element.set("id", id_map[key])
-        painted_total += mo.painted
-        volumes_total += len(mo.volumes)
-        text_total += sum(1 for v in mo.volumes if v.text)
-        resources.append(mo.element)
-
-    # Plates: Bambu keeps every plate's objects in one world layout (plates side by
-    # side, 20 % apart). Move each selected plate back to its own origin, then put the
-    # k-th selected plate on PrusaSlicer bed k: PrusaSlicer 2.9+ assigns objects spaced
-    # 1.2 x bed width along X to successive virtual beds when a project loads.
     selected_plates = sorted(
         {project.plate_of_object[bi.objectid] for bi in selected_items if bi.objectid in project.plate_of_object}
     )
     bed_index = {p: i for i, p in enumerate(selected_plates)}
-    bed_width = (_bed_width(translation.config) if translation else None) or project.bed_size[0]
-    if len(selected_plates) > 1:
-        warnings.append(
-            f"{len(selected_plates)} plates were placed on PrusaSlicer beds 1-{len(selected_plates)} "
-            "in one file: open it in the PrusaSlicer 2.9+ GUI (its command line is not bed-aware)"
-        )
+    if len(selected_plates) > 9:
+        raise ValueError("PrusaSlicer supports nine beds per project. Select up to nine plates, "
+                         "or save each plate as a separate file (--split-plates).")
+    bed = _bed_bounds(translation.config) if translation else None
+    nsmap = {None: ns.CORE, "slic3rpe": ns.SLIC3RPE}
+    model = ET.Element(ns.q(ns.CORE, "model"), nsmap=nsmap, unit="millimeter")
+    model.set("{http://www.w3.org/XML/1998/namespace}lang", "en-US")
 
+    paint_kinds = set()
+    for index, (key, mo) in enumerate(merged.items()):
+        update = None
+        if report:
+            plate = project.plate_of_object.get(key[1])
+            detail = f"Processing object {index + 1}/{len(merged)}"
+            if plate is not None:
+                detail += f" (plate {plate})"
+            def update(fraction):
+                report("mesh", 0.1 + 0.7 * (index + fraction) / len(merged), detail + "…")
+
+            update(0)
+        _encode_mesh(mo, extruder_map, colors, bed is not None, update)
+        paint_kinds.update(mo.paint_kinds)
+    _add_metadata(model, project, paint_kinds)
+    ET.SubElement(model, ns.q(ns.CORE, "resources"))
     # A plate laid out on a Bambu bed may hang off a smaller Prusa bed: move each plate
     # (all its objects together) just far enough to fit, or centre it if it cannot fit.
-    bed = _bed_bounds(translation.config) if translation else None
+    width, depth = (bed[2] - bed[0], bed[3] - bed[1]) if bed else project.bed_size
     placed = []  # (build item, key, plate, shift back to the plate's own origin)
     plate_boxes: dict = {}
     for bi in selected_items:
@@ -530,16 +545,16 @@ def write_prusa_3mf(
         item = ET.SubElement(build, ns.q(ns.CORE, "item"))
         item.set("objectid", id_map[key])
         fx, fy = plate_fit.get(plate, (0.0, 0.0))
-        shift = (ox + fx + bed_index.get(plate, 0) * bed_width * (1.0 + PLATE_GAP), oy + fy)
+        bx, by = _prusa_bed_origin(bed_index.get(plate, 0), width, depth)
+        shift = (ox + fx + bx, oy + fy + by)
         transform = _shifted_transform(bi.transform, shift)
         if transform.strip():
             item.set("transform", transform)
         item.set("printable", "1" if bi.printable else "0")
         items_written += 1
 
-    model_bytes = ET.tostring(
-        model, xml_declaration=True, encoding="UTF-8", pretty_print=True
-    )
+    # Insert the mesh buffers at the empty resources element in this small envelope.
+    before, after = ET.tostring(model, xml_declaration=True, encoding="UTF-8").split(b"<resources/>", 1)
 
     model_config = _build_model_config(project, merged, id_map, full_map, warnings, translate_settings)
 
@@ -549,19 +564,28 @@ def write_prusa_3mf(
     layer_heights_txt = None
     if translate_settings:
         pcfg = translation.config if translation else None
-        custom_gcode_xml, n_codes = _build_custom_gcodes(project, plates, full_map, pcfg, warnings)
+        custom_gcode_xml, n_codes = _build_custom_gcodes(project, selected_plates or [1], full_map, pcfg)
         layer_ranges_xml, n_ranges = _build_layer_ranges(project, selected_items, id_map, full_map, warnings)
         layer_heights_txt = _build_layer_heights(project, selected_items, id_map)
     else:
         n_codes = n_ranges = 0
 
-    # Assemble the package in memory; the output is replaced only once it is complete.
-    package = io.BytesIO()
-    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as z:
+    if report:
+        report("write", 0.82, "Writing output…")
+    with _output_archive(out_path) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES_XML)
-        thumb = _pick_thumbnail(project)
+        thumb = _pick_thumbnail(project, selected_plates[0] if selected_plates else 1)
         z.writestr("_rels/.rels", _rels_xml(with_thumbnail=thumb is not None))
-        z.writestr(ROOT_MODEL, model_bytes)
+        with z.open(ROOT_MODEL, "w", force_zip64=True) as stream:
+            stream.write(before + b"<resources>")
+            for key, mo in merged.items():
+                name = f" name={quoteattr(mo.name)}" if mo.name else ""
+                stream.write(f'<object type="model" id="{id_map[key]}"{name}><mesh><vertices>'.encode())
+                stream.write(mo.vertices)
+                stream.write(b"</vertices><triangles>")
+                stream.write(mo.triangles)
+                stream.write(b"</triangles></mesh></object>")
+            stream.write(b"</resources>" + after)
         if model_config:
             z.writestr(MODEL_CONFIG_FILE, model_config)
         if translation is not None:
@@ -585,19 +609,18 @@ def write_prusa_3mf(
             z.writestr(LAYER_HEIGHTS_FILE, layer_heights_txt)
         if thumb:
             z.writestr("Metadata/thumbnail.png", thumb)
-    _replace_file(out_path, package.getvalue())
 
     stats = WriteStats(
         objects_written=len(merged),
-        volumes_written=volumes_total,
+        volumes_written=sum(len(mo.volumes) for mo in merged.values()),
         build_items_written=items_written,
-        painted_triangles=painted_total,
+        painted_triangles=sum(mo.painted for mo in merged.values()),
         plates_included=plates,
         extruder_map=extruder_map,
         settings_written=translation is not None,
         custom_gcodes_written=n_codes,
         layer_ranges_written=n_ranges,
-        text_volumes=text_total,
+        text_volumes=sum(bool(v.text) for mo in merged.values() for v in mo.volumes),
         beds_used=max(1, len(selected_plates)),
         warnings=warnings,
     )
@@ -654,18 +677,8 @@ def _xy_bounds(mo: _MergedObject, transform: str) -> Optional[tuple]:
     """XY bounding box of an output object's printed parts (not its modifiers,
     negative volumes or support blockers/enforcers) under a build item transform."""
     m = Transform.parse(transform).m
-    vertices = list(mo.element.iter(ns.q(ns.CORE, "vertex")))
-    if mo.volumes:
-        triangles = list(mo.element.iter(ns.q(ns.CORE, "triangle")))
-        used = set()
-        for vol in mo.volumes:
-            if vol.volume_type == "ModelPart":
-                for t in triangles[vol.firstid : vol.lastid + 1]:
-                    used.update(int(t.get(k)) for k in ("v1", "v2", "v3"))
-        vertices = [vertices[i] for i in sorted(used)]
     xs, ys = [], []
-    for v in vertices:
-        x, y, z = float(v.get("x")), float(v.get("y")), float(v.get("z"))
+    for x, y, z in mo.points:
         xs.append(m[0] * x + m[3] * y + m[6] * z + m[9])
         ys.append(m[1] * x + m[4] * y + m[7] * z + m[10])
     return (min(xs), min(ys), max(xs), max(ys)) if xs else None
@@ -680,14 +693,13 @@ def _bed_is_rectangle(cfg) -> bool:
     return points == corners
 
 
-def _bed_width(cfg) -> Optional[float]:
-    xs = []
-    for p in cfg.vector("bed_shape") or []:
-        try:
-            xs.append(float(p.split("x")[0]))
-        except (ValueError, IndexError):
-            return None
-    return (max(xs) - min(xs)) if len(xs) >= 3 else None
+def _prusa_bed_origin(index: int, width: float, depth: float) -> tuple:
+    # PrusaSlicer 2.9 fills successive square shells: right edge, then top edge.
+    ring = math.isqrt(index)
+    offset = index - ring * ring
+    col, row = (ring, offset) if offset < ring else (offset - ring, ring)
+    gap = min(100.0, 0.3 * math.hypot(width, depth))
+    return col * (width + gap), row * (depth + gap)
 
 
 def _add_metadata(model, project: BambuProject, paint_kinds: set) -> None:
@@ -707,7 +719,7 @@ def _add_metadata(model, project: BambuProject, paint_kinds: set) -> None:
             title = md.text
     if title:
         meta("Title", title)
-    meta("Application", "panda2prusa")
+    # Version3mf without Application selects the 2.x project reader in 3.0 alpha.
 
 
 def _cfg_meta(parent, mtype: str, mkey: str, value: str) -> None:
@@ -818,7 +830,7 @@ def _build_model_config(
         so = project.settings_objects.get(old_id)
         obj_el = ET.SubElement(root, "object")
         obj_el.set("id", id_map[key])
-        name = (so.name if so else "") or mo.element.get("name", "")
+        name = (so.name if so else "") or mo.name
         if name:
             _cfg_meta(obj_el, "object", "name", name)
         if so and so.extruder:
@@ -867,24 +879,10 @@ def _build_model_config(
     return ET.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True)
 
 
-def _build_custom_gcodes(project: BambuProject, plates, full_map: dict, pcfg, warnings: list):
+def _build_custom_gcodes(project: BambuProject, plates, full_map: dict, pcfg):
     """Bambu per-layer colour changes / pauses -> PrusaSlicer custom_gcode_per_print_z."""
     if not project.custom_gcodes:
         return None, 0
-    candidates = sorted(plates) if plates else sorted(project.custom_gcodes)
-    chosen = None
-    for p in candidates:
-        pg = project.custom_gcodes.get(p)
-        if pg and pg.items:
-            if chosen is None:
-                chosen = pg
-            else:
-                warnings.append(
-                    f"plate {p} also has per-layer colour changes/pauses; only the first plate's were carried over"
-                )
-    if chosen is None:
-        return None, 0
-
     def gcode_for(item) -> str:
         if pcfg is None:
             return {0: "M600", 1: "M601", 2: "tool_change"}.get(item.type, item.extra)
@@ -895,16 +893,23 @@ def _build_custom_gcodes(project: BambuProject, plates, full_map: dict, pcfg, wa
             3: pcfg.get("template_custom_gcode", ""),
         }.get(item.type, item.extra)
 
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<custom_gcodes_per_print_z bed_idx="0">']
-    for item in chosen.items:
-        ext = full_map.get(item.extruder, item.extruder)
-        lines.append(
-            f'<code print_z="{item.print_z:g}" type="{item.type}" extruder="{ext}" '
-            f"color={quoteattr(item.color)} extra={quoteattr(item.extra)} gcode={quoteattr(gcode_for(item))}/>"
-        )
-    lines.append(f"<mode value={quoteattr(chosen.mode)}/>")
-    lines.append("</custom_gcodes_per_print_z>")
-    return "\n".join(lines) + "\n", len(chosen.items)
+    lines = ['<?xml version="1.0" encoding="utf-8"?>']
+    count = 0
+    for bed, plate in enumerate(plates):
+        pg = project.custom_gcodes.get(plate)
+        if not pg or not pg.items:
+            continue
+        lines.append(f'<custom_gcodes_per_print_z bed_idx="{bed}">')
+        for item in pg.items:
+            ext = full_map.get(item.extruder, item.extruder)
+            lines.append(
+                f'<code print_z="{item.print_z:g}" type="{item.type}" extruder="{ext}" '
+                f"color={quoteattr(item.color)} extra={quoteattr(item.extra)} gcode={quoteattr(gcode_for(item))}/>"
+            )
+        lines.append(f"<mode value={quoteattr(pg.mode)}/>")
+        lines.append("</custom_gcodes_per_print_z>")
+        count += len(pg.items)
+    return ("\n".join(lines) + "\n" if count else None), count
 
 
 def _object_index_map(project: BambuProject, selected_items, id_map: dict) -> Dict[str, str]:
@@ -982,11 +987,11 @@ def _rels_xml(with_thumbnail: bool) -> str:
     )
 
 
-def _pick_thumbnail(project: BambuProject) -> Optional[bytes]:
+def _pick_thumbnail(project: BambuProject, plate: int) -> Optional[bytes]:
     # Prefer a plate thumbnail, then any thumbnail.
     for name, data in project.raw_entries.items():
         low = name.lower()
-        if "plate_1.png" in low and "small" not in low and "no_light" not in low:
+        if low.rsplit("/", 1)[-1] == f"plate_{plate}.png":
             return data
     for name, data in project.raw_entries.items():
         if "thumbnail" in name.lower():
@@ -994,7 +999,8 @@ def _pick_thumbnail(project: BambuProject) -> Optional[bytes]:
     return None
 
 
-def _replace_file(path: str, data: bytes) -> None:
+@contextmanager
+def _output_archive(path: str):
     """Write ``path`` so that it is never left half written: a conversion that fails or
     is cut off keeps the previous file. The temporary file is this call's own, so two
     conversions to the same output cannot write into each other's."""
@@ -1002,7 +1008,8 @@ def _replace_file(path: str, data: bytes) -> None:
                                 dir=os.path.dirname(os.path.abspath(path)))
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as archive:
+                yield archive
         os.replace(part, path)
     finally:
         if os.path.exists(part):

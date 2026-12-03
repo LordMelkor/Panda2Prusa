@@ -60,14 +60,17 @@ def sample(request):
     return request.param
 
 
+def _command(tmp_path):
+    # The Flatpak has a separate /tmp unless granted access to this test directory.
+    return [EXE] if EXE else ["flatpak", "run", f"--filesystem={tmp_path}", "--command=prusa-slicer", FLATPAK_APP]
+
+
 def _slice(three_mf: str, tmp_path) -> str:
     ini = tmp_path / "ascii.ini"
     ini.write_text("binary_gcode = 0\n", encoding="utf-8")
     gcode = tmp_path / (os.path.basename(three_mf) + ".gcode")
-    # the Flatpak sandbox shares $HOME but not /tmp, where pytest keeps tmp_path
-    prusa = [EXE] if EXE else ["flatpak", "run", f"--filesystem={tmp_path}", "--command=prusa-slicer", FLATPAK_APP]
     proc = subprocess.run(
-        [*prusa, "--export-gcode", "--load", str(ini), "--output", str(gcode), three_mf],
+        [*_command(tmp_path), "--export-gcode", "--load", str(ini), "--output", str(gcode), three_mf],
         capture_output=True,
         text=True,
         timeout=600,
@@ -87,7 +90,7 @@ def test_prusaslicer_slices_converted_project(sample, tmp_path, printer, bambu_s
     if printer == "auto" and PrusaInstall.find() is None:
         pytest.skip("no PrusaSlicer configuration to take the printer from")
     out = tmp_path / "converted.3mf"
-    result = convert_file(sample, str(out), printer=printer, bambu_settings=bambu_settings)
+    result = convert_file(sample, str(out), printer=printer, bambu_settings=bambu_settings, plate_layout="split")
     assert result.stats.settings_written
     project = read_bambu_3mf(sample)
     assert len(result.outputs) == max(1, len(project.plate_ids))
@@ -126,3 +129,28 @@ def test_prusaslicer_slices_converted_project(sample, tmp_path, printer, bambu_s
         bed = project.config.raw_value("printable_area")
         if isinstance(bed, list) and bed:
             assert _footer(gcode, "bed_shape") == ",".join(bed)
+
+
+def test_prusaslicer_roundtrips_custom_gcode_on_four_beds(tmp_path):
+    import zipfile
+    from lxml import etree as ET
+    from panda2prusa.writer import CUSTOM_GCODE_FILE
+    from test_plates import make_project
+
+    src = make_project(tmp_path / "four.3mf", [(i, i, 1, 50, 50) for i in range(1, 5)])
+    with zipfile.ZipFile(src, "a") as archive:
+        events = "".join(f'<plate><plate_info id="{i}"/><layer top_z="{i}" type="4" '
+                         f'extra="M117 Bed {i}"/></plate>' for i in range(1, 5))
+        archive.writestr("Metadata/custom_gcode_per_layer.xml", f"<custom_gcodes>{events}</custom_gcodes>")
+    converted = tmp_path / "converted.3mf"
+    result = convert_file(src, str(converted), printer="bambu")
+    assert result.outputs == [str(converted)]
+    saved = tmp_path / "saved.3mf"
+    subprocess.run([*_command(tmp_path), "--dont-arrange", "--export-3mf", "--output", str(saved), str(converted)],
+                   check=True, capture_output=True, timeout=60)
+    with zipfile.ZipFile(saved) as archive:
+        blocks = archive.read(CUSTOM_GCODE_FILE).split(b"?>", 1)[1]
+    beds = ET.fromstring(b"<beds>" + blocks + b"</beds>")
+    assert [(int(b.get("bed_idx")), b.find("code").get("extra")) for b in beds] == [
+        (i, f"M117 Bed {i + 1}") for i in range(4)
+    ]

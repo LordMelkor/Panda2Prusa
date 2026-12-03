@@ -41,9 +41,8 @@ def _cmd_info(args) -> int:
     # painting summary
     painted = 0
     for tree in [project.root_tree, *project.object_trees.values()]:
-        for tri in tree.getroot().iter(ns.q(ns.CORE, "triangle")):
-            if "paint_color" in tri.attrib:
-                painted += 1
+        for mesh in tree.getroot().iter(ns.q(ns.CORE, "mesh")):
+            painted += project.mesh_paint(mesh).painted_count
     print(f"Painted triangles: {painted}")
     cfg = project.config
     if cfg:
@@ -132,18 +131,21 @@ def _cmd_convert(args) -> int:
         for chunk in args.plate:
             plates.extend(int(p) for p in str(chunk).replace(",", " ").split())
 
+    project = None
     extruder_map = None
     if args.map:
         extruder_map = _parse_map(args.map)
     elif args.keep_extruders:
         extruder_map = {}
     elif sys.stdin.isatty() and sys.stdout.isatty():
-        extruder_map = _prompt_extruder_map(describe(args.input))
+        project = describe(args.input)
+        extruder_map = _prompt_extruder_map(project)
 
     result = convert_file(
         args.input,
         args.output,
         plates=plates,
+        project=project,
         extruder_map=extruder_map,
         settings=not args.no_settings,
         bambu_settings=args.bambu_settings or args.no_base_presets,
@@ -151,7 +153,7 @@ def _cmd_convert(args) -> int:
         use_base_presets=not args.no_base_presets,
         keep_tool_colours=args.keep_tool_colours,
         prusa_config_dir=args.prusa_config_dir,
-        plate_layout=PLATES_BEDS if args.plates_as_beds else PLATES_SPLIT,
+        plate_layout=PLATES_SPLIT if args.split_plates else PLATES_BEDS,
     )
     s = result.stats
     print(f"Converted: {args.input}")
@@ -222,12 +224,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep original filament slot numbers (no compaction, no prompt)",
     )
-    p.add_argument(
-        "--plates-as-beds",
-        action="store_true",
-        help="put all converted plates in one file, each on its own PrusaSlicer bed "
-             "(PrusaSlicer 2.9+ GUI). Default: one output file per plate (output_plateN.3mf)",
-    )
+    layout = p.add_mutually_exclusive_group()
+    layout.add_argument("--split-plates", action="store_true",
+                        help="write output_plateN.3mf for each plate (default: one multi-bed project)")
+    layout.add_argument("--plates-as-beds", action="store_true", help=argparse.SUPPRESS)
     g = p.add_argument_group("settings translation")
     g.add_argument(
         "--printer",

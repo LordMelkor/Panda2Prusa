@@ -94,3 +94,14 @@ def test_swatches_take_colour_and_type_per_used_slot():
 )
 def test_line_kind(line, kind):
     assert gui_core.line_kind(line) == kind
+
+
+def test_default_layout_and_progress(tmp_path):
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 30, 30), (2, 2, 1, 30, 30)])
+    events = []
+    out = str(tmp_path / "out.3mf")
+    outcome = run_conversion(ConvertRequest(inp, out, progress=events.append))
+    assert outcome.ok and outcome.outputs == [out]
+    assert {event.phase for event in events} >= {"read", "settings", "mesh", "write", "done"}
+    fractions = [event.fraction for event in events]
+    assert fractions == sorted(fractions) and (fractions[0], fractions[-1]) == (0, 1)

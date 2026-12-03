@@ -10,6 +10,8 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
+from .progress import ProgressCallback
+from .reader import BambuProject
 from .convert import PLATES_BEDS, PLATES_SPLIT, ConversionResult, convert_file
 
 SETTINGS_PRESETS = "presets"  # keep the PrusaSlicer print and filament presets
@@ -77,11 +79,15 @@ class ConvertRequest:
     extruder_map: Optional[dict] = None  # None: compact automatically; {}: keep Bambu's numbers
     settings: str = SETTINGS_PRESETS
     printer: str = "auto"
-    beds: bool = False  # all plates in one file on separate beds
+    beds: bool = True  # all plates in one file on separate beds
     prusa_config_dir: Optional[str] = None
+    project: Optional[BambuProject] = None
+    progress: Optional[ProgressCallback] = None
 
     def kwargs(self) -> dict:
         return dict(
+            project=self.project,
+            progress=self.progress,
             plates=self.plates,
             extruder_map=self.extruder_map,
             settings=self.settings != SETTINGS_NONE,

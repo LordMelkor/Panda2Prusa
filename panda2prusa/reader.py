@@ -1,9 +1,7 @@
 """Read a Bambu Studio / OrcaSlicer .3mf into an in-memory project.
 
-The reader is deliberately tolerant: it keeps the parsed lxml trees around so the
-writer can move ``<mesh>`` XML verbatim (preserving vertices and per-triangle paint
-data losslessly), while also extracting the structured bits needed for plate
-selection, settings translation and multi-material config.
+The reader is deliberately tolerant: it keeps the parsed model trees for component and
+mesh access. Archive metadata supplies plates, presets and filament assignments.
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ import lxml.etree as ET
 
 from . import ns
 from .bambu_config import BambuConfig
+from .paint import PaintError, used_states
 
 
 ROOT_MODEL = "3D/3dmodel.model"
@@ -123,6 +122,13 @@ class LayerRange:
 
 
 @dataclass
+class MeshPaint:
+    bambu: set
+    prusa: set
+    painted_count: int
+
+
+@dataclass
 class BambuProject:
     source_path: str
     root_tree: object  # lxml ElementTree of 3D/3dmodel.model
@@ -142,6 +148,40 @@ class BambuProject:
     layer_heights: dict = field(default_factory=dict)  # object_id -> "z;h;z;h..." profile
     bed_size: tuple = (256.0, 256.0)  # Bambu printable area (width, depth)
     plate_origins: dict = field(default_factory=dict)  # plate index -> (x, y) world origin
+
+    _mesh_paint: dict = field(default_factory=dict, init=False, repr=False)
+
+    _paint_states: dict = field(default_factory=dict, init=False, repr=False)
+
+    def paint_slots(self, codes):
+        """Decode each distinct TriangleSelector bitstream once per project."""
+        used = set()
+        for code in codes:
+            if code not in self._paint_states:
+                try:
+                    self._paint_states[code] = used_states(code)
+                except PaintError:
+                    self._paint_states[code] = set()
+            used.update(self._paint_states[code])
+        return used
+
+    def mesh_paint(self, mesh):
+        """Distinct source and already-Prusa paint strings; meshes are read-only."""
+        if mesh not in self._mesh_paint:
+            bambu, prusa = set(), set()
+            count = 0
+            attr = ns.q(ns.SLIC3RPE, "mmu_segmentation")
+            for tri in mesh.iter(ns.q(ns.CORE, "triangle")):
+                color = tri.get("paint_color")
+                if color is not None:
+                    count += 1
+                    if color:
+                        bambu.add(color)
+                color = tri.get(attr)
+                if color:
+                    prusa.add(color)
+            self._mesh_paint[mesh] = MeshPaint(bambu, prusa, count)
+        return self._mesh_paint[mesh]
 
     def object_element(self, path: str, objectid: str):
         """Look up an <object id=..> element in a given model file."""
@@ -166,24 +206,34 @@ def _normalize_path(target: str, base: str = ROOT_MODEL) -> str:
     return posixpath.normpath(posixpath.join(posixpath.dirname(base), target))
 
 
-def _parse(data: bytes):
-    """Parse model XML tolerantly (some producers emit non-utf8 declarations)."""
-    parser = ET.XMLParser(recover=True, huge_tree=True)
-    return ET.fromstring(data, parser=parser).getroottree()
-
-
 def _parse_xml(data: bytes):
     return ET.fromstring(data, parser=ET.XMLParser(recover=True))
 
 
-def read_bambu_3mf(path: str) -> BambuProject:
+def read_bambu_3mf(path: str, report=None) -> BambuProject:
     with zipfile.ZipFile(path, "r") as z:
         names = set(z.namelist())
         if ROOT_MODEL not in names:
             raise ValueError(
                 f"{path!r} does not contain {ROOT_MODEL}; not a recognizable 3mf project."
             )
-        root_tree = _parse(z.read(ROOT_MODEL))
+        # Stream decompressed bytes to libxml2. Large single-part files get
+        # progress updates too, without a second uncompressed copy in memory.
+        total = sum(info.file_size for info in z.infolist() if info.filename.lower().endswith(".model"))
+        consumed = 0
+
+        def read_model(name):
+            nonlocal consumed
+            parser = ET.XMLParser(recover=True, huge_tree=True)
+            with z.open(name) as source:
+                while chunk := source.read(1024 * 1024):
+                    parser.feed(chunk)
+                    consumed += len(chunk)
+                    if report:
+                        report("read", consumed / max(total, 1), f"Reading {name}…")
+            return parser.close().getroottree()
+
+        root_tree = read_model(ROOT_MODEL)
 
         # Gather every referenced object model file: from the rels and from any
         # component p:path attributes in the root (belt and suspenders).
@@ -203,7 +253,7 @@ def read_bambu_3mf(path: str) -> BambuProject:
         object_trees: dict = {}
         for op in sorted(object_paths):
             if op in names and op != ROOT_MODEL:
-                object_trees[op] = _parse(z.read(op))
+                object_trees[op] = read_model(op)
 
         # Build items (with their real transforms).
         build_items: List[BuildItem] = []

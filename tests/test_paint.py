@@ -118,10 +118,24 @@ def test_paint_survives_byte_for_byte(painted_sample, tmp_path):
     # (extruder_map={} keeps original slot numbers, i.e. no bitstream rewriting.)
     out = tmp_path / "out.3mf"
     convert_file(painted_sample, str(out), extruder_map={})
-    src, dst = _paint_seq(painted_sample), _paint_seq(str(out))
-    assert len(src) == len(dst)
-    assert [t[3] for t in src] == [t[3] for t in dst], "paint strings changed"
-    assert any(t[3] for t in dst)
+    # Build order determines output object order. ZIP entry names do not.
+    from panda2prusa import ns
+    from panda2prusa.reader import ROOT_MODEL, _normalize_path
+
+    project = describe(painted_sample)
+
+    def colors(path, oid):
+        obj = project.object_element(path, oid)
+        for tri in obj.iter(ns.q(ns.CORE, "triangle")):
+            yield tri.get("paint_color")
+        for component in obj.iter(ns.q(ns.CORE, "component")):
+            target = component.get(ns.q(ns.PRODUCTION, "path"))
+            yield from colors(_normalize_path(target) if target else path, component.get("objectid"))
+
+    ids = dict.fromkeys(item.objectid for item in project.build_items)
+    expected = [code for oid in ids for code in colors(ROOT_MODEL, oid)]
+    assert expected == [tri[3] for tri in _paint_seq(str(out))]
+    assert any(expected)
 
 
 def test_paint_attr_is_renamed_and_namespaced(painted_sample, tmp_path):
@@ -143,12 +157,13 @@ def test_volume_ranges_and_extruders_survive(painted_sample, tmp_path):
     what makes multicolor parts (e.g. text on a sign) keep their filament assignment.
     """
     out = tmp_path / "out.3mf"
-    convert_file(painted_sample, str(out))
+    project = describe(painted_sample)
+    convert_file(painted_sample, str(out), project=project, extruder_map={})
     with zipfile.ZipFile(out) as z:
         cfg = ET.fromstring(z.read("Metadata/Slic3r_PE_model.config"))
         model = ET.fromstring(z.read("3D/3dmodel.model"))
 
-    tri_count = sum(1 for _ in model.iter("{*}triangle"))
+    counts = {obj.get("id"): sum(1 for _ in obj.iter("{*}triangle")) for obj in model.iter("{*}object")}
     for obj in cfg.findall("object"):
         vols = obj.findall("volume")
         assert vols, "object has no volume entries"
@@ -158,14 +173,15 @@ def test_volume_ranges_and_extruders_survive(painted_sample, tmp_path):
             assert first == expected_first, "volume ranges must be contiguous from 0"
             assert last >= first
             expected_first = last + 1
-        assert expected_first == tri_count, "volume ranges must cover every triangle"
+        assert expected_first == counts[obj.get("id")], "volume ranges must cover every triangle"
 
     extruders = {
         m.get("value")
         for m in cfg.iter("metadata")
         if m.get("type") == "volume" and m.get("key") == "extruder"
     }
-    assert extruders, "no per-volume extruder assignments survived conversion"
+    expected = {p.extruder for obj in project.settings_objects.values() for p in obj.parts if p.extruder}
+    assert extruders == expected
 
 
 def test_paint_transcoder_unit():
