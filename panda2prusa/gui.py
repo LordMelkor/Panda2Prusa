@@ -8,6 +8,9 @@ settings should target, asks how to map the filaments, and reports what was writ
 from __future__ import annotations
 
 import os
+import queue
+import time
+import zipfile
 import sys
 import threading
 import traceback
@@ -26,6 +29,7 @@ from tkinter import (
 )
 from tkinter import ttk
 
+from .progress import Progress
 from .convert import (
     MAX_EXTRUDER,
     PRINTER_AUTO,
@@ -60,6 +64,19 @@ else:
     _3MF, _INI = "*.[3][mM][fF]", "*.[iI][nN][iI]"
 _3MF_TYPES = [("3mf files", _3MF)]
 _PROFILE_TYPES = [("PrusaSlicer config / project", f"{_INI} {_3MF}"), ("All files", "*")]
+
+
+def _file_signature(path):
+    stat = os.stat(path)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _small_project(path):
+    # Tiny inputs finish immediately. Use expanded size too: mesh XML compresses well.
+    if os.path.getsize(path) > 64 * 1024:
+        return False
+    with zipfile.ZipFile(path) as archive:
+        return sum(entry.file_size for entry in archive.infolist()) <= 512 * 1024
 
 
 def _center_on_screen(win, min_w: int = 0, min_h: int = 0, over=None) -> None:
@@ -100,13 +117,24 @@ class App:
         self.input_var = StringVar()
         self.output_var = StringVar()
         self.plate_var = StringVar(value="all")
-        self.beds_var = BooleanVar(value=False)
+        self.split_var = BooleanVar(value=False)
         self.settings_var = StringVar(value="presets")  # presets | bambu | none
         self.printer_var = StringVar()
         self.open_var = BooleanVar(value=False)
         self.running = False
         self.closing = False
         self.mapping: Toplevel | None = None  # the open filament mapping dialog
+        self.project = None
+        self.signature = None
+        self.used = []
+        self.inspecting = False
+        self.convert_after_load = False
+        self.events = queue.SimpleQueue()
+        self.poll_id = None
+        self.cancel_read = None
+        self.started = time.monotonic()
+        self.detail = ""
+        master.bind("<Destroy>", self._destroyed, add="+")
         self.loaded_input = ""  # the input whose filaments the window shows
         master.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -131,7 +159,8 @@ class App:
 
         section("Project")
         r = field("Bambu / Orca .3mf")
-        ttk.Entry(body, textvariable=self.input_var).grid(row=r, column=1, sticky="we", pady=4)
+        self.input_entry = ttk.Entry(body, textvariable=self.input_var)
+        self.input_entry.grid(row=r, column=1, sticky="we", pady=4)
         ttk.Button(body, text="Browse…", command=self.pick_input).grid(row=r, column=2, sticky="we", padx=(8, 0))
         r = field("Save as")
         ttk.Entry(body, textvariable=self.output_var).grid(row=r, column=1, sticky="we", pady=4)
@@ -182,8 +211,8 @@ class App:
         ttk.Entry(plates, textvariable=self.plate_var, width=10).pack(side="left")
         ttk.Label(plates, text="all, or numbers like 1 or 1,2", style="Muted.TLabel").pack(side="left", padx=(8, 0))
         ttk.Checkbutton(
-            body, text="All plates in one file, each on its own bed (PrusaSlicer 2.9+); default: one file per plate",
-            variable=self.beds_var, style="Choice.TCheckbutton",
+            body, text="Save each plate as a separate file",
+            variable=self.split_var, style="Choice.TCheckbutton",
         ).grid(row=next(rows), column=1, columnspan=2, sticky="w", pady=4)
 
         actions = ttk.Frame(body)
@@ -196,7 +225,10 @@ class App:
             open_check.config(state=DISABLED)
         self.convert_button = ttk.Button(actions, text="Convert", command=self.convert, style="Accent.TButton")
         self.convert_button.pack(side="right")
-        self.progress = ttk.Progressbar(actions, mode="indeterminate", length=120)
+        self.progress = ttk.Progressbar(actions, mode="determinate", maximum=100, length=120)  # shown while busy
+        self.status = StringVar()
+        ttk.Label(body, textvariable=self.status, style="Muted.TLabel").grid(
+            row=next(rows), column=0, columnspan=3, sticky="w", pady=(6, 2))
 
         r = next(rows)
         log_frame = ttk.Frame(body)
@@ -306,34 +338,143 @@ class App:
         return choice
 
     def pick_input(self) -> None:
+        if self.running or self.mapping is not None:
+            return
         path = filedialog.askopenfilename(filetypes=_3MF_TYPES)
         if path:
             self.load_input(path)
 
-    def load_input(self, path: str) -> None:
+    def load_input(self, path: str, convert_after=False) -> None:
+        if self.running or self.closing:
+            return
+        if self.cancel_read:
+            self.cancel_read.set()
+        self.cancel_read = threading.Event()
+        self.events = queue.SimpleQueue()
         self.output_var.set(output_after_input_change(self.output_var.get(), self.loaded_input, path))
         self.input_var.set(path)
         self.loaded_input = path
+        self.project, self.used, self.signature = None, [], None
+        self._show_filaments(None, [])
+        self.inspecting = True
+        self.convert_after_load = convert_after
+        self.started = time.monotonic()
+        self._progress(Progress("read", 0, "Reading archive…"))
+        self.convert_button.config(state=DISABLED)
+        args = (path, self.events, self.cancel_read)
         try:
-            project = describe(path)
-            plates = project.plate_ids or ["(single)"]
-            self._log(f"Loaded: {os.path.basename(path)}")
-            self._log(f"  producer: {project.producer or 'unknown'}")
-            self._log(f"  plates:   {', '.join(str(p) for p in plates)}")
-            used = used_filaments(project)
-            self._show_filaments(project, used)
-            if used:
-                self._log(f"  filaments: {', '.join(filament_label(project, f) for f in used)}")
-            cfg = project.config
-            if cfg:
-                self._log(
-                    f"  settings: {cfg.scalar('print_settings_id') or '?'} on "
-                    f"{cfg.scalar('printer_settings_id') or '?'}"
-                )
+            if _small_project(path):
+                self._inspect(*args)
+                self._poll()
             else:
-                self._log("  settings: none in file")
+                threading.Thread(target=self._inspect, args=args, daemon=True).start()
+                self._schedule_poll()
         except Exception as exc:
-            self._log(f"  could not inspect: {exc}")
+            self._inspection_failed(str(exc))
+
+    @staticmethod
+    def _inspect(path, events, cancel):
+        def report(update):
+            if cancel.is_set():
+                raise InterruptedError()
+            events.put(("progress", Progress(update.phase, 0.85 * update.fraction, update.detail)))
+
+        try:
+            signature = _file_signature(path)
+            project = describe(path, progress=report)
+            events.put(("progress", Progress("filaments", 0.85, "Inspecting filament assignments…")))
+            if cancel.is_set():
+                return
+            used = used_filaments(project)
+            if signature != _file_signature(path):
+                raise ValueError("Input changed during inspection. Reload the file.")
+            events.put(("loaded", (project, used, signature)))
+        except Exception as exc:
+            events.put(("error", str(exc)))
+
+    def _inspection_failed(self, error):
+        self.inspecting = False
+        self.convert_button.config(state=NORMAL)
+        self.detail = f"Could not read the file: {error}"
+        self._refresh_status()
+        self._log(f"Could not inspect: {error}")
+
+    def _loaded(self, project, used, signature):
+        self.inspecting = False
+        self.convert_button.config(state=NORMAL)
+        if self.input_var.get() != self.loaded_input:
+            self._progress(Progress("ready", 0, ""))
+            return
+        self.project, self.used, self.signature = project, used, signature
+        path = project.source_path
+        plates = project.plate_ids or ["(single)"]
+        self._log(f"Loaded: {os.path.basename(path)}")
+        self._log(f"  producer: {project.producer or 'unknown'}")
+        self._log(f"  plates:   {', '.join(str(p) for p in plates)}")
+        self._show_filaments(project, used)
+        if used:
+            self._log(f"  filaments: {', '.join(filament_label(project, f) for f in used)}")
+        cfg = project.config
+        if cfg:
+            self._log(
+                f"  settings: {cfg.scalar('print_settings_id') or '?'} on "
+                f"{cfg.scalar('printer_settings_id') or '?'}"
+            )
+        else:
+            self._log("  settings: none in file")
+        self._progress(Progress("ready", 1, ""))
+        if self.convert_after_load:
+            self.convert()
+
+    def _progress(self, update):
+        self.detail = update.detail
+        self.progress["value"] = round(100 * update.fraction)
+        self._refresh_status()
+
+    def _refresh_status(self):
+        if self.inspecting or self.running:
+            if not self.progress.winfo_manager():
+                self.progress.pack(side="right", padx=(0, 12))
+            elapsed = time.monotonic() - self.started
+            self.status.set(f"{self.detail}  ·  {self.progress['value']:.0f}%  ·  {elapsed:.1f} s")
+        else:
+            self.progress.pack_forget()
+            self.status.set(self.detail)
+
+    def _schedule_poll(self):
+        if self.poll_id is None:
+            self.poll_id = self.master.after(80, self._tick)
+
+    def _tick(self):
+        self.poll_id = None
+        self._poll()
+
+    def _poll(self):
+        while True:
+            try:
+                kind, data = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "progress":
+                self._progress(data)
+            elif kind == "loaded":
+                self._loaded(*data)
+            elif kind == "error":
+                self._inspection_failed(data)
+            elif kind == "done":
+                self._done(*data)
+                return
+        if self.inspecting or self.running:
+            self._refresh_status()
+            self._schedule_poll()
+
+    def _destroyed(self, event):
+        if event.widget is self.master:
+            if self.cancel_read:
+                self.cancel_read.set()
+            if self.poll_id is not None:
+                self.master.after_cancel(self.poll_id)
+                self.poll_id = None
 
     def _swatch(self, parent, color):
         border = self.palette["border"] if self.palette else "#888888"
@@ -369,25 +510,32 @@ class App:
             return
         if self.running:
             return
-        if self.input_var.get() and self.input_var.get() != self.loaded_input:
-            self.load_input(self.input_var.get())  # a typed path: show its filaments and output
-        inp, outp = self.input_var.get(), self.output_var.get()
+        inp = self.input_var.get()
+        if inp and (inp != self.loaded_input or self.project is None):
+            if self.inspecting and inp == self.loaded_input:
+                self.convert_after_load = True
+            else:
+                self.load_input(inp, convert_after=True)
+            return
+        outp = self.output_var.get()
         if not inp or not outp:
             messagebox.showwarning("Missing paths", "Choose both an input and an output file.")
+            return
+        try:
+            current = _file_signature(inp)
+        except OSError as exc:
+            self._inspection_failed(str(exc))
+            return
+        if current != self.signature:
+            self.load_input(inp, convert_after=True)
             return
         try:
             plates = parse_plates(self.plate_var.get())
         except ValueError:
             messagebox.showwarning("Bad plate", "Plates must be 'all' or numbers like 1 or 1,2.")
             return
-        try:
-            project = describe(inp)
-        except Exception as exc:
-            messagebox.showerror("Cannot read file", str(exc))
-            return
-        used = used_filaments(project)
-        if needs_mapping(used):
-            self._ask_mapping(project, used, inp, outp, plates)
+        if needs_mapping(self.used):
+            self._ask_mapping(self.project, self.used, inp, outp, plates)
         else:
             self._start(inp, outp, plates, None)
 
@@ -447,30 +595,47 @@ class App:
         _center_on_screen(dlg, over=self.master)
 
     def _start(self, inp, outp, plates, extruder_map) -> None:
-        if self.running:
+        if self.running or self.closing:
             return
+        # The mapping dialog may have been open while the source was replaced.
+        if self.project is not None and inp == self.loaded_input:
+            try:
+                if self.signature != _file_signature(inp):
+                    self.load_input(inp, convert_after=True)
+                    return
+            except OSError as exc:
+                self._inspection_failed(str(exc))
+                return
+        self.events = queue.SimpleQueue()
+        events = self.events
         request = ConvertRequest(
             inp, outp, plates=plates, extruder_map=extruder_map, settings=self.settings_var.get(),
-            printer=self._printer_spec(), beds=self.beds_var.get(), prusa_config_dir=self.prusa_config_dir,
+            project=self.project if inp == self.loaded_input else None,
+            progress=lambda update: events.put(("progress", update)),
+            printer=self._printer_spec(), beds=not self.split_var.get(), prusa_config_dir=self.prusa_config_dir,
         )
         self._set_busy(True)
         self._log(f"Converting → {os.path.basename(outp)} …")
         open_with = prusaslicer_app.config_is_flatpak(self.prusa_config_dir) if self.open_var.get() else None
         try:
-            threading.Thread(target=self._run, args=(request, open_with), daemon=True).start()
+            threading.Thread(target=self._run, args=(request, open_with, events), daemon=True).start()
+            self._schedule_poll()
         except Exception:
             self._finished("ERROR:\n" + traceback.format_exc())
 
-    def _run(self, request: ConvertRequest, open_with) -> None:
+    def _run(self, request: ConvertRequest, open_with, events) -> None:
         """Worker thread: convert, then (``open_with`` not None: prefer the Flatpak or not)
         open the result in PrusaSlicer, which can be slow; report back on the Tk thread."""
         outcome = run_conversion(request)
         opened = None
-        if open_with is not None and outcome.ok and outcome.outputs:
-            command = prusaslicer_app.find_command(outcome.outputs[:1], open_with)
-            if not self.closing:  # checked after the (slow) lookup: closed meanwhile, no launch
-                opened = prusaslicer_app.launch(command)
-        self.master.after(0, lambda: self._done(outcome, opened))
+        try:
+            if open_with is not None and outcome.ok and outcome.outputs:
+                command = prusaslicer_app.find_command(outcome.outputs[:1], open_with)
+                if not self.closing:
+                    opened = prusaslicer_app.launch(command)
+        except OSError:
+            opened = False
+        events.put(("done", (outcome, opened)))
 
     def _done(self, outcome, opened) -> None:
         if self.closing:
@@ -495,16 +660,19 @@ class App:
         self._log(message)
         self.log.yview(start)  # the report's first line (Done./ERROR) at the top, not its last
         self._set_busy(False)
+        if message.startswith("Done."):
+            self._progress(Progress("done", 1, f"Done in {time.monotonic() - self.started:.1f} s"))
+        else:
+            self.detail = "Conversion failed. See the log below."
+            self._refresh_status()
 
     def _set_busy(self, busy: bool) -> None:
         self.running = busy
         self.convert_button.config(state=DISABLED if busy else NORMAL, text="Converting…" if busy else "Convert")
+        self.input_entry.config(state=DISABLED if busy else NORMAL)
         if busy:
-            self.progress.pack(side="right", padx=(0, 12))
-            self.progress.start(12)
-        else:
-            self.progress.stop()
-            self.progress.pack_forget()
+            self.started = time.monotonic()
+            self._progress(Progress("start", 0, "Starting conversion…"))
 
 
 def main(argv=None) -> int:

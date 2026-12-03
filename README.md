@@ -14,7 +14,7 @@
 > GUI on Linux without extra steps. See [The Linux port](#the-linux-port) for what changed
 > and why. The `main` branch mirrors upstream; the port lives on `linux-port`.
 
-Convert **Bambu Studio / OrcaSlicer** `.3mf` project files into **PrusaSlicer**
+Convert **Bambu Studio / OrcaSlicer** `.3mf` project files into **PrusaSlicer 2.9+**
 `.3mf` project files. The converted file opens in PrusaSlicer on your own printer with
 your own print and filament presets, the model's parts on the right tools in the right
 colours, painting and editable text intact. If you want the Bambu process and filament
@@ -46,10 +46,9 @@ settings as well, one option brings them along as project presets.
   slots 1 and 3); the converter asks how to map them (or auto-compacts to extruders 1..K)
   so the model prints on a 2-tool/5-tool Prusa. Paint data, per-part extruders, purge
   volumes and colour changes are all re-encoded to match.
-- **Multiple plates** — pick one or convert all. Bambu Studio stores every plate in one
-  side-by-side layout; each converted plate is moved back onto the bed. Converting several
-  plates writes one file per plate (`name_plate1.3mf`, `name_plate2.3mf`, ...) by default,
-  or one file with each plate on its own PrusaSlicer 2.9 bed with `--plates-as-beds`.
+- **Multiple plates** — one PrusaSlicer 2.9+ project holds up to nine occupied beds.
+  Each bed keeps its objects, wipe tower position, colour changes and pauses.
+  `--split-plates` writes a separate project for each plate.
 
 **Settings** — by default, yours
 
@@ -180,8 +179,7 @@ and macOS it uses the native look.
    and the log shows which slicer wrote it, its plates and the Bambu printer and
    process names.
 2. **Save as** — filled in as `<name>_prusa.3mf`, and kept in step when you load another
-   input, unless you chose an output yourself. When several plates are converted, one
-   file per plate is written: `<name>_plate1.3mf`, `<name>_plate2.3mf`, …
+   input, unless you chose an output yourself.
 3. **Printer profile** — *Auto* (the printer currently selected in PrusaSlicer,
    recommended), any installed printer preset, *Bambu Lab printer as-is* (only for a PC
    without PrusaSlicer), or *Browse…* for an exported `.ini` or a PrusaSlicer `.3mf` to
@@ -190,9 +188,8 @@ and macOS it uses the native look.
    colours, extruders, painting, text, per-part settings and colour changes come over),
    *Use the Bambu process and filament settings* (they become project presets), or
    *Geometry only*.
-5. **Plates** — `all`, or plate numbers such as `1` or `1,2`. *All plates in one file*
-   puts every plate on its own bed of one PrusaSlicer 2.9 project instead of one file
-   per plate. See the limitations below.
+5. **Plates** — `all`, or plate numbers such as `1` or `1,2`. Each selected plate gets
+   its own bed. Select *Save each plate as a separate file* for individual projects.
 6. **Open in PrusaSlicer when done** — starts PrusaSlicer on the result (the native one
    or the Flatpak, whichever the converter read its presets from).
 7. **Convert** (Ctrl+Enter). If the file uses more than one filament, a **Filament
@@ -200,10 +197,11 @@ and macOS it uses the native look.
    should print on. The extruders are prefilled so the used filaments become extruders
    1, 2, 3, …; change them to match the filaments loaded in your printer. *Keep original
    numbers* keeps the Bambu slot numbers as they are.
-8. The log reports what was written: the output files, the extruder mapping, the
-   printer, print and filament presets used, how many colour changes, layer ranges and
-   editable text parts were carried over, and notes (highlighted) about anything that
-   had no PrusaSlicer equivalent.
+8. While it works, a progress bar shows the current step, the percentage and the elapsed
+   time. The log then reports the output files, the extruder mapping, the printer, print
+   and filament presets used, how many colour changes, layer ranges and editable text
+   parts were carried over, and notes (highlighted) about anything that had no
+   PrusaSlicer equivalent.
 
 Nothing you choose in the window is saved, and none of it locks anything in: the
 converted file is an ordinary PrusaSlicer project, so change printer, presets and any
@@ -218,7 +216,7 @@ python -m panda2prusa [options] input.3mf output.3mf
 | Option | What it does |
 |---|---|
 | `--plate N[,M]` | Convert only these plates (default: all). |
-| `--plates-as-beds` | All converted plates in one file, each on its own PrusaSlicer 2.9 bed. Default: one output file per plate, `output_plateN.3mf`. |
+| `--split-plates` | Write one file per plate (`output_plateN.3mf`). The default is a single multi-bed project. |
 | `--map 3=2,1=1` | Bambu filament slot → Prusa extruder. Unmapped used slots keep their number. Without `--map`, an interactive prompt asks (or compacts to 1..K when not interactive). |
 | `--keep-extruders` | Keep the Bambu slot numbers. No renumbering, no prompt. |
 | `--printer WHICH` | Printer profile for the output: `auto` (default), an installed preset name, a `.ini`/`.3mf` file, or `bambu`. See the table above. |
@@ -235,7 +233,7 @@ Examples:
 ```
 python -m panda2prusa sign.3mf sign_prusa.3mf                       # all plates, your current printer
 python -m panda2prusa sign.3mf sign_prusa.3mf --plate 2             # plate 2 only
-python -m panda2prusa sign.3mf sign_prusa.3mf --plates-as-beds      # one file, one bed per plate
+python -m panda2prusa sign.3mf sign_prusa.3mf --split-plates        # one file per plate
 python -m panda2prusa sign.3mf sign_prusa.3mf --map 1=1,3=2         # Bambu slot 3 prints on extruder 2
 python -m panda2prusa sign.3mf sign_prusa.3mf --keep-extruders      # no renumbering, no prompt
 python -m panda2prusa --list-printers
@@ -268,7 +266,7 @@ The exit code is non-zero when the conversion fails.
   own presets from the dropdowns whenever you prefer them.
 - To change a text part, select it and open the **Text** tool (the *T* icon in the left
   toolbar, or right-click the part → *Edit text*).
-- A `--plates-as-beds` file shows a bed selector at the bottom left of the 3D view; each
+- A multi-bed project shows a bed selector at the bottom left of the 3D view; each
   bed slices and exports separately.
 - Read the notes the converter printed: they list the settings that had no PrusaSlicer
   equivalent.
@@ -296,9 +294,8 @@ The result lands in `dist\Panda2Prusa.exe`.
   printers use their own purging volumes). With `--printer bambu` the tower purges
   Bambu's prime volume per change, so its waste and time estimates read lower than
   Bambu Studio's.
-- With `--plates-as-beds`, only the first plate's colour changes/pauses are carried over
-  (each bed gets its own wipe tower position), and PrusaSlicer's command line cannot slice
-  such a file (its GUI can). One file per plate (the default) has neither limitation.
+- For batch slicing with the PrusaSlicer 2.9 command line, use `--split-plates` to
+  give each invocation a single bed. The archive holds one project thumbnail.
 
 ## Things PrusaSlicer does that are not conversion problems
 
@@ -375,6 +372,9 @@ in that PrusaSlicer. Every other test ignores your PrusaSlicer installation.
 pip install pytest
 pytest
 ```
+
+Run `python -m tools.benchmark --profile` from the checkout to time a four-bed
+conversion with 294,912 painted triangles and print a separate stage profile.
 
 The option schema in `panda2prusa/prusa_schema.py` / `bambu_schema.py` is generated from
 the slicer sources; regenerate for a new slicer version with

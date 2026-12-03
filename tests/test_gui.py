@@ -175,11 +175,14 @@ def test_abandoning_a_printer_file_keeps_the_previous_choice(tk_root, monkeypatc
     assert declined == "/x/my.ini"
 
 
-def _run_until_idle(tk_root, app, seconds=120):
+def _run_until_idle(tk_root, app, seconds=120, busy=None):
+    # Wait inside mainloop, as the app does: on Python 3.9 a Tcl call from a worker
+    # thread (e.g. a garbage-collected tkinter Variable) blocks until mainloop serves it.
     deadline = time.monotonic() + seconds
+    busy = busy or (lambda: app.running)
 
     def poll():
-        if not app.running or time.monotonic() > deadline:
+        if not busy() or time.monotonic() > deadline:
             tk_root.quit()
         else:
             tk_root.after(50, poll)
@@ -273,3 +276,62 @@ def test_closing_mid_job_finishes_the_write_without_opening(tk_root, tmp_path, m
     assert hidden and gone
     assert outp.exists()
     assert opened_in_prusaslicer == []
+
+
+def test_replacing_async_inspection_converts_only_latest_file(tk_root, tmp_path, monkeypatch):
+    import threading
+
+    first = make_project(tmp_path / "first.3mf", [(1, 1, 1, 30, 30)])
+    second = make_project(tmp_path / "second.3mf", [(1, 1, 1, 30, 30), (2, 2, 1, 30, 30)])
+    release = threading.Event()
+    from panda2prusa import convert
+    calls = []
+    read = convert.read_bambu_3mf
+
+    def read_once(path, *args):
+        calls.append(path)
+        if path == first:
+            release.wait(5)
+        return read(path, *args)
+
+    monkeypatch.setattr(convert, "read_bambu_3mf", read_once)
+    monkeypatch.setattr(gui, "_small_project", lambda path: False)
+    win = tkinter.Toplevel(tk_root)
+    try:
+        app = gui.App(win, first)
+        assert app.inspecting
+        app.input_var.set(second)
+        app.convert()
+        _run_until_idle(tk_root, app, seconds=10, busy=lambda: app.inspecting or app.running)
+        assert calls.count(first) == calls.count(second) == 1
+        assert "Loaded: first.3mf" not in app.log.get("1.0", "end")
+        assert app.status.get().startswith("Done") and app.progress["value"] == 100
+        assert (tmp_path / "second_prusa.3mf").is_file()
+    finally:
+        release.set()
+        win.destroy()
+
+
+def test_closing_during_inspection(tk_root, tmp_path, monkeypatch):
+    import threading
+
+    inp = make_project(tmp_path / "in.3mf", [(1, 1, 1, 30, 30)])
+    release, finished = threading.Event(), threading.Event()
+    real = gui.describe
+
+    def inspect(*args, **kwargs):
+        release.wait(5)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(gui, "_small_project", lambda path: False)
+    monkeypatch.setattr(gui, "describe", inspect)
+    win = tkinter.Toplevel(tk_root)
+    app = gui.App(win, inp)
+    app._close()
+    release.set()
+    assert not win.winfo_exists()
+    assert finished.wait(5)
+    tk_root.update()
