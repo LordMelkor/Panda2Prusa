@@ -355,7 +355,7 @@ go upstream.
 | Tk's Linux file dialog matches patterns case-sensitively, so `MODEL.3MF` was hidden. | The filters list both cases. |
 | Double-clicking *Convert* started two conversions writing the same file. | *Convert* is disabled while a conversion runs (all platforms). |
 | No launcher integration, no way back to PrusaSlicer, and no clean way to remove it. | `panda2prusa-gui --install-desktop` adds a desktop entry and icon (with `TryExec`, so the entry hides itself if the program goes away) and `panda2prusa-gui FILE.3mf` opens with that file loaded. *Open in PrusaSlicer when done* starts PrusaSlicer on the result: native, Flatpak, Windows or macOS. `panda2prusa-gui --uninstall` removes the entry, the icon and the tool itself. |
-| Tests read the developer's own PrusaSlicer presets, and the end-to-end test only knew Windows and macOS install paths. Python 3.14 was untested. | The suite runs against an empty home directory; the slicing test also drives the Flatpak's `prusa-slicer`. CI runs on Ubuntu with Python 3.9 to 3.14, the GUI under Xvfb, and the suite also runs on Windows and macOS. |
+| Tests read the developer's own PrusaSlicer presets, and the end-to-end test only knew Windows and macOS install paths. Python 3.14 was untested. | The suite runs against an empty home directory; the slicing test also drives the Flatpak's `prusa-slicer`. CI runs on Ubuntu with Python 3.9 to 3.14, with the GUI under Xvfb. |
 
 How the configuration folder is chosen, first match wins:
 
