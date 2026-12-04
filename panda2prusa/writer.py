@@ -33,9 +33,11 @@ from typing import Dict, List, Optional
 from xml.sax.saxutils import quoteattr
 
 import lxml.etree as ET
+import numpy as np
 
 from . import ns
 from .paint import transform_states, PaintError
+from .shell import ShellPart, base_state, paint_shell
 from .reader import BambuProject, Part, ROOT_MODEL
 from .transform import Transform
 from .translate import (
@@ -85,6 +87,7 @@ class WriteStats:
     volumes_written: int = 0
     build_items_written: int = 0
     painted_triangles: int = 0
+    parts_merged: int = 0  # coloured parts written as one painted volume
     plates_included: Optional[list] = None
     extruder_map: Optional[dict] = None  # {bambu filament -> prusa extruder} if remapped
     settings_written: bool = False
@@ -144,6 +147,7 @@ class _MergedObject:
     leaves: List[_MeshLeaf] = field(default_factory=list)
     volumes: list = field(default_factory=list)
     painted: int = 0
+    parts_merged: int = 0
     paint_kinds: set = field(default_factory=set)
     points: list = field(default_factory=list)  # referenced vertices of printable volumes
     vertices: bytes = b""
@@ -347,18 +351,155 @@ def _encode_triangles(triangles, leaf, model, vbase, colors, paint_attrs, printa
     return count, referenced
 
 
-def _encode_mesh(model, mapping, colors, measure, update=None):
+def _slot(extruder, mapping):
+    try:
+        slot = int(extruder)
+    except (TypeError, ValueError):
+        return None
+    return (mapping or {}).get(slot, slot)
+
+
+def _extra_data(t):
+    """True when a triangle carries painting or other data that merging would lose."""
+    return len(t.attrib) != 3 and any(
+        attr not in ("v1", "v2", "v3") and attr not in _DROP_ATTRS and not attr.startswith("{" + ns.BAMBU + "}")
+        for attr in t.attrib
+    )
+
+
+def _plain_triangles(mesh):
+    """(m, 3) vertex indices, or None when a triangle carries data of its own."""
+    rows = []
+    for t in _mesh_elements(mesh, "triangles", "triangle", None):
+        if _extra_data(t):
+            return None
+        rows.append((int(t.get("v1")), int(t.get("v2")), int(t.get("v3"))))
+    return np.array(rows, dtype=np.int64).reshape(-1, 3)
+
+
+def _coloured_leaves(model, mapping, object_extruder):
+    """[(leaf, extruder)] for an object made of plain parts in two or more extruders,
+    from its settings alone; None otherwise. A modifier or negative volume ahead of a
+    part acts on the parts after it by volume order, so such an object keeps its parts."""
+    default = _slot(object_extruder, mapping) or 1
+    leaves = []
+    other = False
+    for leaf in model.leaves:
+        part = leaf.part
+        if part is not None and part.volume_type != "ModelPart":
+            other = True
+            continue
+        if other or (part is not None and (part.settings or part.text)):
+            return None
+        leaves.append((leaf, _slot(part.extruder if part else None, mapping) or default))
+    if len({extruder for _, extruder in leaves}) < 2:
+        return None
+    return leaves
+
+
+def paintable_objects(project: BambuProject, plates: Optional[list] = None,
+                      extruder_map: Optional[dict] = None) -> List[str]:
+    """Names of the objects on ``plates`` that ``merge_parts`` would paint."""
+    objs, src_path = _collect_objects(project)
+    names, seen = [], set()
+    for bi in project.build_items:
+        plate = project.plate_of_object.get(bi.objectid)
+        key = _key(ROOT_MODEL, bi.objectid)
+        if (plates and plate is not None and plate not in plates) or key in seen or key not in objs:
+            continue
+        seen.add(key)
+        so = project.settings_objects.get(bi.objectid)
+        model = _prepare_object(key, objs, src_path, so.parts if so else [])
+        leaves = model and _coloured_leaves(model, extruder_map, so.extruder if so else None)
+        if leaves and not any(_extra_data(t) for leaf, _ in leaves
+                              for t in _mesh_elements(leaf.mesh, "triangles", "triangle", None)):
+            names.append((so.name if so else "") or model.name or f"object {bi.objectid}")
+    return names
+
+
+def _shell_parts(model, mapping, object_extruder):
+    """The object's parts as ``ShellPart``s when it is made of differently coloured,
+    plain parts; None when there is nothing to merge or a part must stay separate
+    (per-part settings, text, painting of its own, a modifier or negative volume
+    ahead of it)."""
+    leaves = _coloured_leaves(model, mapping, object_extruder)
+    if leaves is None:
+        return None
+    parts = []
+    for leaf, extruder in leaves:
+        triangles = _plain_triangles(leaf.mesh)
+        if triangles is None:
+            return None
+        if not len(triangles):
+            continue
+        vertices = np.array(
+            [(float(v.get("x", "0")), float(v.get("y", "0")), float(v.get("z", "0")))
+             for v in _mesh_elements(leaf.mesh, "vertices", "vertex", None)],
+            dtype=np.float64,
+        ).reshape(-1, 3)
+        m = np.array(leaf.transform.m, dtype=np.float64)
+        vertices = vertices @ m[:9].reshape(3, 3) + m[9:]
+        if leaf.transform.det3() < 0:
+            triangles = triangles[:, [1, 0, 2]]
+        parts.append(ShellPart(vertices, triangles, extruder))
+    if len({p.state for p in parts}) < 2:
+        return None
+    return parts
+
+
+def _encode_shell(model, parts, vertices, triangles):
+    """Write ``parts`` as one volume painted with each part's extruder; returns the
+    number of triangles written."""
+    shell = paint_shell(parts)
+    base = base_state(shell)
+    for x, y, z in shell.vertices:
+        vertices.write(f'<vertex x="{_fmt(float(x))}" y="{_fmt(float(y))}" z="{_fmt(float(z))}"/>'.encode())
+    codes = {}
+    for (a, b, c), state in zip(shell.triangles.tolist(), shell.states.tolist()):
+        suffix = b"/>"
+        if state != base:
+            if state not in codes:
+                codes[state] = f' slic3rpe:mmu_segmentation="{transform_states("0", {0: state})}"/>'.encode()
+            suffix = codes[state]
+            model.painted += 1
+        triangles.write(f'<triangle v1="{a}" v2="{b}" v3="{c}"'.encode() + suffix)
+    if codes:
+        model.paint_kinds.add("paint_color")
+    model.points.extend(map(tuple, shell.vertices.tolist()))
+    model.parts_merged += len(parts)
+    leaf = model.leaves[0]
+    model.volumes.append(_Volume(0, len(shell.triangles) - 1, leaf.object_id, name=model.name, extruder=str(base)))
+    return len(shell.vertices), len(shell.triangles)
+
+
+def _encode_mesh(model, mapping, colors, measure, update=None, merge_parts=False, object_extruder=None):
+    """Encode an object's leaves. ``merge_parts`` writes differently coloured plain
+    parts as one painted volume (see ``shell``); other volumes follow it unchanged.
+    Returns a note when an object could not be merged."""
     vertices, triangles = io.BytesIO(), io.BytesIO()
     vbase = first = 0
     paint_attrs = {}
-    for index, leaf in enumerate(model.leaves):
+    note = None
+    leaves = model.leaves
+    parts = _shell_parts(model, mapping, object_extruder) if merge_parts else None
+    if parts:
+        if update:
+            update(0.1)
+        try:
+            vbase, first = _encode_shell(model, parts, vertices, triangles)
+        except ValueError as exc:
+            note = f"{model.name or 'an object'}: kept as separate parts, a part is {exc}"
+            vertices, triangles = io.BytesIO(), io.BytesIO()
+        else:
+            leaves = [leaf for leaf in leaves if leaf.part is not None and leaf.part.volume_type != "ModelPart"]
+    for index, leaf in enumerate(leaves):
         vertex_update = triangle_update = None
         if update:
             def vertex_update(fraction):
-                update((index + 0.4 * fraction) / len(model.leaves))
+                update((index + 0.4 * fraction) / len(leaves))
 
             def triangle_update(fraction):
-                update((index + 0.4 + 0.6 * fraction) / len(model.leaves))
+                update((index + 0.4 + 0.6 * fraction) / len(leaves))
 
         printable = measure and (not leaf.part or leaf.part.volume_type == "ModelPart")
         nverts, points = _encode_vertices(vertices, leaf, printable, vertex_update)
@@ -371,6 +512,7 @@ def _encode_mesh(model, mapping, colors, measure, update=None):
             model.volumes.append(leaf.volume(first, first + count - 1, mapping))
             first += count
     model.vertices, model.triangles = vertices.getvalue(), triangles.getvalue()
+    return note
 
 
 def write_prusa_3mf(
@@ -382,13 +524,15 @@ def write_prusa_3mf(
     target: Optional[TargetPresets] = None,
     translate_settings: bool = True,
     report=None,
+    merge_parts: bool = False,
 ) -> WriteStats:
     """Write ``project`` as a PrusaSlicer 3mf.
 
     ``target`` says which PrusaSlicer printer/print/filament presets the translated
     settings are layered on (see ``translate.TargetPresets``); None means "translate
     the Bambu printer settings too". ``translate_settings=False`` writes geometry,
-    extruders and painting only (the 1.0 behaviour).
+    extruders and painting only (the 1.0 behaviour). ``merge_parts`` writes each
+    object made of differently coloured parts as one painted volume.
     """
     objs, src_path = _collect_objects(project)
     warnings: List[str] = []
@@ -467,7 +611,11 @@ def write_prusa_3mf(
                 report("mesh", 0.1 + 0.7 * (index + fraction) / len(merged), detail + "…")
 
             update(0)
-        _encode_mesh(mo, extruder_map, colors, bed is not None, update)
+        so = project.settings_objects.get(key[1])
+        note = _encode_mesh(mo, extruder_map, colors, bed is not None, update,
+                            merge_parts, so.extruder if so else None)
+        if note:
+            warnings.append(note)
         paint_kinds.update(mo.paint_kinds)
     _add_metadata(model, project, paint_kinds)
     ET.SubElement(model, ns.q(ns.CORE, "resources"))
@@ -615,6 +763,7 @@ def write_prusa_3mf(
         volumes_written=sum(len(mo.volumes) for mo in merged.values()),
         build_items_written=items_written,
         painted_triangles=sum(mo.painted for mo in merged.values()),
+        parts_merged=sum(mo.parts_merged for mo in merged.values()),
         plates_included=plates,
         extruder_map=extruder_map,
         settings_written=translation is not None,

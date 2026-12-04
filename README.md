@@ -42,6 +42,13 @@ settings as well, one option brings them along as project presets.
 - **Painting** — colour (`paint_color` → `mmu_segmentation`), support and seam painting,
   fuzzy skin painting. The TriangleSelector bitstream is shared between the two slicers
   and is transcoded when extruders are renumbered.
+- **Objects made of coloured parts** — Bambu Studio often colours a model as a stack of
+  overlapping parts, one per colour, each running through the full height. By default
+  such an object becomes one PrusaSlicer object painted on its outside, the way
+  PrusaSlicer's multi-material painting works: the faces show the same colours, and the
+  inner layers print mostly in the edge colour, with fewer tool changes. Keep the parts
+  (`--keep-parts`, or clear the option in the GUI) when a filament is translucent: the
+  inside of a painted object would show through.
 - **Filament → extruder mapping** — Bambu AMS slots are sparse (a two-color print may use
   slots 1 and 3); the converter asks how to map them (or auto-compacts to extruders 1..K)
   so the model prints on a 2-tool/5-tool Prusa. Paint data, per-part extruders, purge
@@ -190,6 +197,8 @@ and macOS it uses the native look.
    *Geometry only*.
 5. **Plates** — `all`, or plate numbers such as `1` or `1,2`. Each selected plate gets
    its own bed. Select *Save each plate as a separate file* for individual projects.
+   For a file with objects made of coloured parts, *Paint the outside of objects made of
+   coloured parts* appears, selected (see **Objects made of coloured parts** above).
 6. **Open in PrusaSlicer when done** — starts PrusaSlicer on the result (the native one
    or the Flatpak, whichever the converter read its presets from).
 7. **Convert** (Ctrl+Enter). If the file uses more than one filament, a **Filament
@@ -219,6 +228,8 @@ python -m panda2prusa [options] input.3mf output.3mf
 | `--split-plates` | Write one file per plate (`output_plateN.3mf`). The default is a single multi-bed project. |
 | `--map 3=2,1=1` | Bambu filament slot → Prusa extruder. Unmapped used slots keep their number. Without `--map`, an interactive prompt asks (or compacts to 1..K when not interactive). |
 | `--keep-extruders` | Keep the Bambu slot numbers. No renumbering, no prompt. |
+| `--merge-parts` | Write each object made of coloured parts as one object painted on its outside, without asking. This is the default when not interactive. |
+| `--keep-parts` | Keep coloured parts as separate full-depth parts, without asking. Use it for translucent filaments. |
 | `--printer WHICH` | Printer profile for the output: `auto` (default), an installed preset name, a `.ini`/`.3mf` file, or `bambu`. See the table above. |
 | `--bambu-settings` | Translate the Bambu process and filament settings into project presets instead of keeping the presets selected in PrusaSlicer. |
 | `--no-settings` | Geometry, extruders and painting only; no slicer settings. |
@@ -250,6 +261,13 @@ lists the filaments and asks:
 
 ```
 Map to Prusa extruders [1->1, 3->2] (Enter=accept, 'keep' for no change, or e.g. 3=2,1=1):
+```
+
+When objects are made of coloured parts and neither `--merge-parts` nor `--keep-parts`
+is given, it also asks:
+
+```
+Paint the outside of each object instead of keeping its parts? [Y/n]:
 ```
 
 Notes about lossy conversions are printed to stderr, so scripts can keep stdout clean.

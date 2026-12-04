@@ -31,6 +31,7 @@ from tkinter import ttk
 
 from .progress import Progress
 from .convert import (
+    coloured_part_objects,
     MAX_EXTRUDER,
     PRINTER_AUTO,
     PRINTER_BAMBU,
@@ -118,6 +119,7 @@ class App:
         self.output_var = StringVar()
         self.plate_var = StringVar(value="all")
         self.split_var = BooleanVar(value=False)
+        self.merge_var = BooleanVar(value=True)
         self.settings_var = StringVar(value="presets")  # presets | bambu | none
         self.printer_var = StringVar()
         self.open_var = BooleanVar(value=False)
@@ -214,6 +216,14 @@ class App:
             body, text="Save each plate as a separate file",
             variable=self.split_var, style="Choice.TCheckbutton",
         ).grid(row=next(rows), column=1, columnspan=2, sticky="w", pady=4)
+        # Shown only for a project with objects made of differently coloured parts.
+        self.merge_check = ttk.Checkbutton(
+            body, variable=self.merge_var, style="Choice.TCheckbutton",
+            text="Paint the outside of objects made of coloured parts: inner layers use fewer "
+                 "colours and print faster. Clear this for translucent filaments.",
+        )
+        self.merge_check.grid(row=next(rows), column=1, columnspan=2, sticky="w", pady=4)
+        self.merge_check.grid_remove()
 
         actions = ttk.Frame(body)
         actions.grid(row=next(rows), column=0, columnspan=3, sticky="we", pady=(24, 16))
@@ -356,6 +366,7 @@ class App:
         self.loaded_input = path
         self.project, self.used, self.signature = None, [], None
         self._show_filaments(None, [])
+        self.merge_check.grid_remove()
         self.inspecting = True
         self.convert_after_load = convert_after
         self.started = time.monotonic()
@@ -412,6 +423,10 @@ class App:
         self._log(f"  producer: {project.producer or 'unknown'}")
         self._log(f"  plates:   {', '.join(str(p) for p in plates)}")
         self._show_filaments(project, used)
+        if coloured_part_objects(project):
+            self.merge_check.grid()
+        else:
+            self.merge_check.grid_remove()
         if used:
             self._log(f"  filaments: {', '.join(filament_label(project, f) for f in used)}")
         cfg = project.config
@@ -613,6 +628,7 @@ class App:
             project=self.project if inp == self.loaded_input else None,
             progress=lambda update: events.put(("progress", update)),
             printer=self._printer_spec(), beds=not self.split_var.get(), prusa_config_dir=self.prusa_config_dir,
+            merge_parts=self.merge_var.get(),
         )
         self._set_busy(True)
         self._log(f"Converting → {os.path.basename(outp)} …")

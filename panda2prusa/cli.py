@@ -9,6 +9,7 @@ from .convert import (
     PLATES_BEDS,
     PLATES_SPLIT,
     PRINTER_AUTO,
+    coloured_part_objects,
     convert_file,
     current_printer,
     describe,
@@ -124,6 +125,19 @@ def _prompt_extruder_map(project) -> dict | None:
     return _parse_map(resp)
 
 
+def _prompt_merge_parts(names) -> bool:
+    """Ask whether coloured parts become multi-material painting. Enter = yes."""
+    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    print(f"{shown}: made of separate coloured parts.")
+    print("Painting only the outside prints the inner layers in fewer colours, which is faster.")
+    print("Keep the parts if a filament is translucent: the inside would show through.")
+    try:
+        resp = input("Paint the outside of each object instead of keeping its parts? [Y/n]: ").strip().lower()
+    except EOFError:
+        return True
+    return resp not in ("n", "no")
+
+
 def _cmd_convert(args) -> int:
     plates = None
     if args.plate:
@@ -140,6 +154,12 @@ def _cmd_convert(args) -> int:
     elif sys.stdin.isatty() and sys.stdout.isatty():
         project = describe(args.input)
         extruder_map = _prompt_extruder_map(project)
+    merge_parts = not args.keep_parts
+    if not args.keep_parts and not args.merge_parts and sys.stdin.isatty() and sys.stdout.isatty():
+        project = project or describe(args.input)
+        names = coloured_part_objects(project, plates, extruder_map or None)
+        if names:
+            merge_parts = _prompt_merge_parts(names)
 
     result = convert_file(
         args.input,
@@ -154,6 +174,7 @@ def _cmd_convert(args) -> int:
         keep_tool_colours=args.keep_tool_colours,
         prusa_config_dir=args.prusa_config_dir,
         plate_layout=PLATES_SPLIT if args.split_plates else PLATES_BEDS,
+        merge_parts=merge_parts,
     )
     s = result.stats
     print(f"Converted: {args.input}")
@@ -172,6 +193,8 @@ def _cmd_convert(args) -> int:
     print(f"Volumes written:      {s.volumes_written}")
     print(f"Build items written:  {s.build_items_written}")
     print(f"Painted triangles:    {s.painted_triangles}")
+    if s.parts_merged:
+        print(f"Parts merged:         {s.parts_merged} (now multi-material painting)")
     if s.extruder_map:
         remapped = ", ".join(f"{k}->{v}" for k, v in sorted(s.extruder_map.items()))
         print(f"Extruders remapped:   {remapped}")
@@ -228,6 +251,13 @@ def build_parser() -> argparse.ArgumentParser:
     layout.add_argument("--split-plates", action="store_true",
                         help="write output_plateN.3mf for each plate (default: one multi-bed project)")
     layout.add_argument("--plates-as-beds", action="store_true", help=argparse.SUPPRESS)
+    parts = p.add_mutually_exclusive_group()
+    parts.add_argument("--merge-parts", action="store_true",
+                       help="write an object made of coloured parts as one object painted on "
+                            "its outside, without asking (the default when not interactive)")
+    parts.add_argument("--keep-parts", action="store_true",
+                       help="keep each coloured part as a separate full-depth part, without asking "
+                            "(use it for translucent filaments)")
     g = p.add_argument_group("settings translation")
     g.add_argument(
         "--printer",

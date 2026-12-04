@@ -12,7 +12,7 @@ from .progress import ProgressCallback, Reporter
 from .prusa_config import PrusaConfig, PrusaInstall
 from .reader import read_bambu_3mf, BambuProject
 from .translate import MODE_BAMBU, MODE_REFERENCE, SETTINGS_BAMBU, SETTINGS_PRESETS, TargetPresets
-from .writer import write_prusa_3mf, WriteStats
+from .writer import paintable_objects, write_prusa_3mf, WriteStats
 
 PRINTER_AUTO = "auto"
 PRINTER_BAMBU = "bambu"
@@ -271,11 +271,15 @@ def convert_file(
     bambu_settings: bool = False,
     project: Optional[BambuProject] = None,
     progress: Optional[ProgressCallback] = None,
+    merge_parts: bool = True,
 ) -> ConversionResult:
     """Convert a Bambu/Orca .3mf at ``input_path`` to a Prusa .3mf at ``output_path``.
 
     ``project`` reuses a previously inspected snapshot of the same input.
     ``progress`` receives throttled phase and completion updates.
+    ``merge_parts`` writes an object made of differently coloured parts as one volume
+    with PrusaSlicer multi-material painting on its outer surface instead of one
+    full-depth part per colour (see ``coloured_part_objects`` and ``shell``).
     ``plates`` optionally restricts output to the given 1-based plate numbers.
     ``extruder_map`` explicitly maps Bambu filament slots to Prusa extruders
     (``{}`` keeps the original numbering); when None and ``compact_extruders`` is
@@ -333,6 +337,7 @@ def convert_file(
             target=target,
             translate_settings=settings,
             report=report.span(start, end) if progress else None,
+            merge_parts=merge_parts,
         )
         outputs.append(path)
         if stats is None:
@@ -342,6 +347,7 @@ def convert_file(
             stats.volumes_written += st.volumes_written
             stats.build_items_written += st.build_items_written
             stats.painted_triangles += st.painted_triangles
+            stats.parts_merged += st.parts_merged
             stats.custom_gcodes_written += st.custom_gcodes_written
             stats.layer_ranges_written += st.layer_ranges_written
             stats.text_volumes += st.text_volumes
@@ -368,6 +374,14 @@ def convert_file(
 def _plate_path(output_path: str, plate) -> str:
     base, ext = os.path.splitext(output_path)
     return f"{base}_plate{plate}{ext or '.3mf'}"
+
+
+def coloured_part_objects(project: BambuProject, plates: Optional[List[int]] = None,
+                          extruder_map: Optional[dict] = None) -> List[str]:
+    """Names of the objects ``merge_parts`` would paint on the selected plates: objects
+    made of plain parts (no per-part settings, text or painting) in two or more
+    extruders after ``extruder_map``."""
+    return paintable_objects(project, plates, extruder_map)
 
 
 def describe(input_path: str, progress: Optional[ProgressCallback] = None) -> BambuProject:

@@ -335,3 +335,21 @@ def test_closing_during_inspection(tk_root, tmp_path, monkeypatch):
     assert not win.winfo_exists()
     assert finished.wait(5)
     tk_root.update()
+
+
+def test_paint_option_shows_only_for_objects_made_of_coloured_parts(tk_root, tmp_path):
+    from test_shell import _box, _mesh_xml, _project
+
+    plain = make_project(tmp_path / "plain.3mf", [(1, 1, 1, 100.0, 100.0)])
+    parts = _project(tmp_path / "parts.3mf", [(1, _mesh_xml(*_box(0, 10))), (2, _mesh_xml(*_box(5, 15)))])
+    win = tkinter.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        app = gui.App(win, parts)
+        shown = app.merge_check.winfo_manager()
+        app.load_input(plain)
+        _run_until_idle(tk_root, app, busy=lambda: app.inspecting)
+        hidden = app.merge_check.winfo_manager()
+    finally:
+        win.destroy()
+    assert (shown, hidden) == ("grid", "")

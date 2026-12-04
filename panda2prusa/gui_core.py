@@ -80,6 +80,7 @@ class ConvertRequest:
     settings: str = SETTINGS_PRESETS
     printer: str = "auto"
     beds: bool = True  # all plates in one file on separate beds
+    merge_parts: bool = True  # plain coloured parts -> one painted volume
     prusa_config_dir: Optional[str] = None
     project: Optional[BambuProject] = None
     progress: Optional[ProgressCallback] = None
@@ -95,6 +96,7 @@ class ConvertRequest:
             printer=self.printer,
             plate_layout=PLATES_BEDS if self.beds else PLATES_SPLIT,
             prusa_config_dir=self.prusa_config_dir,
+            merge_parts=self.merge_parts,
         )
 
 
@@ -117,6 +119,8 @@ def summary_lines(result: ConversionResult, config_shown: bool = False) -> List[
         lines.append("  Written: " + ", ".join(os.path.basename(p) for p in result.outputs))
     elif s.beds_used > 1:
         lines.append(f"  {s.beds_used} plates placed on PrusaSlicer beds 1-{s.beds_used}")
+    if s.parts_merged:
+        lines.append(f"  {s.parts_merged} coloured parts merged into multi-material painting")
     if s.extruder_map:
         lines.append("  Extruders remapped: " + ", ".join(f"{k}→{v}" for k, v in sorted(s.extruder_map.items())))
     if s.settings_written:

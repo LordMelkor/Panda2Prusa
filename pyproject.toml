@@ -10,7 +10,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Joseph (CupsOhJoe)", email = "cupsohjoe@gmail.com" }]
 requires-python = ">=3.9"
-dependencies = ["lxml>=4.9"]
+dependencies = ["lxml>=4.9", "manifold3d>=3.1", "numpy"]
 keywords = ["3mf", "bambu", "prusa", "prusaslicer", "bambustudio", "orcaslicer", "3d-printing"]
 classifiers = [
     "Programming Language :: Python :: 3",
